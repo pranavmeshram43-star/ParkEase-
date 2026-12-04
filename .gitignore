@@ -1,0 +1,34 @@
+# Dependencies
+node_modules/
+
+# Build & compile artifacts
+build/
+dist/
+server.js
+coverage/
+*.tsbuildinfo
+.vite/
+
+# SQLite runtime databases & WAL/SHM journal files
+data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# Environment variables, secrets & certificates
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs, OS & local workspace metadata
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.aistudio/

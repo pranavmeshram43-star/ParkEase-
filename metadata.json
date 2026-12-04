@@ -1,0 +1,6 @@
+{
+  "name": "ParkEase – Smart Parking Management and Booking System",
+  "description": "Smart parking management, real-time slot discovery with OpenStreetMap & Leaflet, booking validation, demo payment processing, and multi-role SaaS dashboards for customers, parking owners, and administrators.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
