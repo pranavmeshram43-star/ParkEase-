@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import {
   Plus,
   Trash2,
@@ -9,74 +9,86 @@ import {
   AlertCircle,
   Power,
   Navigation,
+  UploadCloud,
+  ImageOff,
+  Eye,
+  X,
+  Bell,
+  RefreshCw,
+  Images,
+  Building2,
 } from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api';
 import { ParkingMap } from './ParkingMap';
 import { RevenueChart } from './RevenueChart';
 import { StatusIndicator } from './StatusBadge';
-import type { OwnerDashboardData, ParkingLocation, ParkingSlot } from '../types';
+import { NotificationsPanel } from './NotificationBell';
+import { CustomerProfileView } from './CustomerViews';
+import type { AppNotification, Booking, OwnerDashboardData, ParkingLocation, ParkingSlot, User } from '../types';
 
-const FACILITY_IMAGES = [
-  {
-    label: 'Multi-Level Car Parking Building (India)',
-    url: '/src/assets/images/real_guwahati_multilevel.jpg',
-  },
-  {
-    label: 'Nagpur Zero Mile Metro Parking Hub',
-    url: '/src/assets/images/real_nagpur_zeromile_metro.jpg',
-  },
-  {
-    label: 'Metro EV Fast-Charging Station (Hyderabad)',
-    url: '/src/assets/images/real_hyd_ev_charging.jpg',
-  },
-  {
-    label: 'Public EV Charging Bay (Tata Tigor EV)',
-    url: '/src/assets/images/real_tvm_ev_station.jpg',
-  },
-  {
-    label: 'Bengaluru Airport Express Parking Lot',
-    url: '/src/assets/images/real_bengaluru_airport_parking.jpg',
-  },
-  {
-    label: 'Mumbai Terminal 2 Valet & Arrival Plaza',
-    url: '/src/assets/images/real_mumbai_airport_t2.jpg',
-  },
-  {
-    label: 'Nagpur Airport Metro Station',
-    url: '/src/assets/images/real_nagpur_airport_metro.jpg',
-  },
-  {
-    label: 'Nagpur Shankar Nagar Metro Pick-Up Bay',
-    url: '/src/assets/images/real_nagpur_shankarnagar.jpg',
-  },
-  {
-    label: 'NH-6 Highway FASTag Transit Plaza',
-    url: '/src/assets/images/real_nh6_toll_plaza.jpg',
-  },
-  {
-    label: 'Commercial Market Open Parking Lot',
-    url: '/src/assets/images/real_panchkula_parking.jpg',
-  },
-  {
-    label: 'Metro Commuter Two & Four-Wheeler Yard',
-    url: '/src/assets/images/real_vaishali_metro_parking.jpg',
-  },
-  {
-    label: 'EESL 142kW EV Charger Plaza',
-    url: '/src/assets/images/real_idukki_ev_park.jpg',
-  },
+const AMENITY_OPTIONS = [
+  'EV Charging',
+  '24/7 CCTV',
+  'Covered',
+  'Wheelchair Access',
+  'FASTag Entry',
+  'UPI QR Pass',
+  'Valet Assist',
 ];
 
-const AMENITY_OPTIONS = ['EV Charging', '24/7 CCTV', 'Covered', 'Wheelchair Access', 'FASTag Entry', 'UPI QR Pass', 'Valet Assist'];
+export type OwnerSection =
+  | 'owner-dashboard'
+  | 'owner-locations'
+  | 'owner-slots'
+  | 'owner-bookings'
+  | 'owner-notifications'
+  | 'owner-profile';
 
 interface OwnerViewsProps {
-  activeSection: 'owner-dashboard' | 'owner-locations' | 'owner-bookings';
+  activeSection: OwnerSection;
+  user: User;
+  notifications: AppNotification[];
+  onRefreshNotifications: () => void;
+  onUserUpdated: (user: User) => void;
 }
 
-export function OwnerViews({ activeSection }: OwnerViewsProps) {
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      reject(new Error('Please select JPEG, PNG, or WEBP images only.'));
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      reject(new Error(`"${file.name}" exceeds the 5 MB limit.`));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error(`Failed to read "${file.name}".`));
+    reader.readAsDataURL(file);
+  });
+}
+
+function getLocationPhotos(loc: ParkingLocation): string[] {
+  if (Array.isArray(loc.image_urls) && loc.image_urls.length > 0) {
+    return loc.image_urls;
+  }
+  return loc.image_url ? [loc.image_url] : [];
+}
+
+export function OwnerViews({
+  activeSection,
+  user,
+  notifications,
+  onRefreshNotifications,
+  onUserUpdated,
+}: OwnerViewsProps) {
   const [data, setData] = useState<OwnerDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+
+  // Booking detail modal
+  const [selectedBooking, setSelectedBooking] = useState<Booking | null>(null);
 
   // Create location form
   const [showAddLocation, setShowAddLocation] = useState(false);
@@ -86,12 +98,22 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
   const [locDesc, setLocDesc] = useState('');
   const [locPrice, setLocPrice] = useState('45');
   const [locOpenHours, setLocOpenHours] = useState('24/7');
+  const [locVehicleTypes, setLocVehicleTypes] = useState<'2W & 4W' | '4W Only' | '2W Only'>('2W & 4W');
   const [locLat, setLocLat] = useState(21.1458);
   const [locLng, setLocLng] = useState(79.0802);
-  const [locImage, setLocImage] = useState(FACILITY_IMAGES[0].url);
+
+  // Multi-photo draft list (NO fake stock photo auto-assigned)
+  const [locImages, setLocImages] = useState<string[]>([]);
+  const [uploadingDraftPhoto, setUploadingDraftPhoto] = useState(false);
+  const [dragActive, setDragActive] = useState(false);
   const [locAmenities, setLocAmenities] = useState<string[]>(['EV Charging', '24/7 CCTV', 'UPI QR Pass']);
   const [initialSlots, setInitialSlots] = useState('6');
   const [creatingLoc, setCreatingLoc] = useState(false);
+
+  // Per-location photo upload state
+  const [photoBusyLocId, setPhotoBusyLocId] = useState<string | null>(null);
+  const [dragLocId, setDragLocId] = useState<string | null>(null);
+  const draftFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Selected location for Slot Management
   const [managingLoc, setManagingLoc] = useState<ParkingLocation | null>(null);
@@ -105,34 +127,144 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
   const [slotRate, setSlotRate] = useState('45');
   const [creatingSlot, setCreatingSlot] = useState(false);
 
-  async function loadDashboard() {
-    setLoading(true);
-    setError('');
-    try {
-      const res = await apiFetch<OwnerDashboardData>('/api/owner/dashboard');
-      setData(res);
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to load owner dashboard.');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  useEffect(() => {
-    loadDashboard();
-  }, []);
-
   async function loadLocationSlots(location: ParkingLocation) {
     setManagingLoc(location);
     setSlotRate(String(location.price_per_hour));
     setSlotsLoading(true);
     try {
       const res = await apiFetch<{ slots: ParkingSlot[] }>(`/api/locations/${location.id}`);
-      setSlots(res.slots);
+      setSlots(Array.isArray(res?.slots) ? res.slots : []);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to load slots.');
     } finally {
       setSlotsLoading(false);
+    }
+  }
+
+  async function loadDashboard() {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await apiFetch<OwnerDashboardData>('/api/owner/dashboard');
+      setData(res);
+      if (managingLoc) {
+        const refreshed = res.locations.find((l) => l.id === managingLoc.id) || null;
+        setManagingLoc(refreshed);
+      }
+      return res;
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to load owner dashboard.');
+      return null;
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    let active = true;
+    loadDashboard().then((res) => {
+      if (!active || !res) return;
+      if (activeSection === 'owner-slots' && res.locations.length > 0) {
+        const target =
+          (managingLoc && res.locations.find((l) => l.id === managingLoc.id)) || res.locations[0];
+        if (target) {
+          loadLocationSlots(target);
+        }
+      }
+    });
+    onRefreshNotifications();
+    return () => {
+      active = false;
+    };
+  }, [activeSection]);
+
+  async function handleDraftPhotoFiles(fileList: FileList | File[]) {
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const remaining = Math.max(0, 6 - locImages.length);
+    if (remaining === 0) {
+      setError('Maximum 6 draft photos can be attached before publishing. You can add up to 8 after creation.');
+      return;
+    }
+
+    setError('');
+    setUploadingDraftPhoto(true);
+    try {
+      const uploaded: string[] = [];
+      for (const file of files.slice(0, remaining)) {
+        const dataUrl = await fileToDataUrl(file);
+        const res = await apiFetch<{ imageUrl: string }>('/api/owner/photos', {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl }),
+        });
+        uploaded.push(res.imageUrl);
+      }
+      setLocImages((prev) => Array.from(new Set([...prev, ...uploaded])).slice(0, 6));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to upload photos.');
+    } finally {
+      setUploadingDraftPhoto(false);
+    }
+  }
+
+  async function handleDraftPhotoReplace(index: number, file: File) {
+    setError('');
+    setUploadingDraftPhoto(true);
+    try {
+      const dataUrl = await fileToDataUrl(file);
+      const res = await apiFetch<{ imageUrl: string }>('/api/owner/photos', {
+        method: 'POST',
+        body: JSON.stringify({ dataUrl }),
+      });
+      setLocImages((prev) => prev.map((url, idx) => (idx === index ? res.imageUrl : url)));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to replace photo.');
+    } finally {
+      setUploadingDraftPhoto(false);
+    }
+  }
+
+  async function handleLocationPhotoUpload(locId: string, filesInput: FileList | File[], replaceUrl?: string) {
+    const files = Array.from(filesInput);
+    if (files.length === 0) return;
+    setError('');
+    setPhotoBusyLocId(locId);
+    try {
+      if (replaceUrl) {
+        const dataUrl = await fileToDataUrl(files[0]);
+        await apiFetch(`/api/owner/locations/${locId}/photo`, {
+          method: 'POST',
+          body: JSON.stringify({ dataUrl, replaceUrl }),
+        });
+      } else {
+        for (const file of files) {
+          const dataUrl = await fileToDataUrl(file);
+          await apiFetch(`/api/owner/locations/${locId}/photo`, {
+            method: 'POST',
+            body: JSON.stringify({ dataUrl }),
+          });
+        }
+      }
+      await loadDashboard();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to upload facility photo.');
+    } finally {
+      setPhotoBusyLocId(null);
+    }
+  }
+
+  async function handleLocationPhotoDelete(locId: string, imageUrl?: string) {
+    setError('');
+    setPhotoBusyLocId(locId);
+    try {
+      const qs = imageUrl ? `?imageUrl=${encodeURIComponent(imageUrl)}` : '';
+      await apiFetch(`/api/owner/locations/${locId}/photo${qs}`, { method: 'DELETE' });
+      await loadDashboard();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to delete photo.');
+    } finally {
+      setPhotoBusyLocId(null);
     }
   }
 
@@ -143,7 +275,7 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
       const res = await apiFetch<{ results: Array<{ lat: number; lng: number }> }>(
         `/api/geocode?q=${encodeURIComponent(query)}`,
       );
-      if (res.results.length > 0) {
+      if (Array.isArray(res?.results) && res.results.length > 0) {
         setLocLat(Number(res.results[0].lat.toFixed(6)));
         setLocLng(Number(res.results[0].lng.toFixed(6)));
       }
@@ -168,7 +300,9 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
           longitude: locLng,
           price_per_hour: Number(locPrice),
           open_hours: locOpenHours,
-          image_url: locImage,
+          vehicle_types: locVehicleTypes,
+          image_url: locImages[0] || '',
+          image_urls: locImages,
           amenities: locAmenities,
           initial_slots: Number(initialSlots),
         }),
@@ -177,6 +311,7 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
       setLocName('');
       setLocAddress('');
       setLocDesc('');
+      setLocImages([]);
       await loadDashboard();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to add location.');
@@ -216,7 +351,10 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
     setError('');
     try {
       await apiFetch(`/api/owner/locations/${loc.id}`, { method: 'DELETE' });
-      if (managingLoc?.id === loc.id) setManagingLoc(null);
+      if (managingLoc?.id === loc.id) {
+        setManagingLoc(null);
+        setSlots([]);
+      }
       await loadDashboard();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to delete location.');
@@ -273,15 +411,20 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
     }
   }
 
+  if (activeSection === 'owner-profile') {
+    return <CustomerProfileView user={user} onUserUpdated={onUserUpdated} />;
+  }
+
   if (loading && !data) {
     return (
       <div className="space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="h-24 rounded-lg bg-white border border-slate-200 animate-pulse" />
+        <div className="h-28 rounded-2xl bg-[#0F5C45] animate-pulse" />
+        <div className="grid grid-cols-1 sm:grid-cols-5 gap-4">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <div key={i} className="h-24 rounded-2xl bg-[#F2F7F5] border border-[#0F5C45]/12 animate-pulse" />
           ))}
         </div>
-        <div className="h-64 rounded-lg bg-white border border-slate-200 animate-pulse" />
+        <div className="h-64 rounded-2xl bg-[#F2F7F5] border border-[#0F5C45]/12 animate-pulse" />
       </div>
     );
   }
@@ -294,105 +437,380 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
     activeBookings: 0,
     totalBookings: 0,
     totalEarnings: 0,
+    unreadNotifications: 0,
+  };
+
+  const unreadNotifs = notifications.filter((n) => !n.is_read).length;
+  const inputCls =
+    'w-full rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] px-3.5 py-2 text-sm text-[#093C2D] placeholder:text-[#093C2D]/45 focus:border-[#0F5C45] focus:ring-2 focus:ring-[#F28C28] focus:outline-none';
+
+  const renderSlotManagerPanel = (allowClose: boolean) => {
+    if (!managingLoc) return null;
+    return (
+      <div className="white-card rounded-2xl p-6 space-y-5">
+        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#0F5C45]/12 pb-4">
+          <div>
+            <h3 className="font-display text-lg font-semibold text-[#093C2D]">
+              Parking Bays · {managingLoc.name}
+            </h3>
+            <p className="text-xs text-[#093C2D]/70">
+              Add new bays, switch bay status (Available / Maintenance / Disabled), or remove unused bays
+            </p>
+          </div>
+          {allowClose && (
+            <button
+              type="button"
+              onClick={() => setManagingLoc(null)}
+              className="rounded-lg border border-[#0F5C45]/25 bg-[#F2F7F5] px-3 py-1.5 text-xs font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer"
+            >
+              Close Slot Manager
+            </button>
+          )}
+        </div>
+
+        <form
+          onSubmit={handleAddSlot}
+          className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end bg-[#E5EFE9]/55 p-4 rounded-xl border border-[#0F5C45]/15"
+        >
+          <div>
+            <label className="block text-[11px] font-semibold text-[#093C2D] mb-1">Bay Code</label>
+            <input
+              type="text"
+              required
+              value={slotCode}
+              onChange={(e) => setSlotCode(e.target.value.toUpperCase())}
+              placeholder="EV-03"
+              className={`${inputCls} bg-[#FFFFFF] py-1.5 text-xs font-mono uppercase`}
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-[#093C2D] mb-1">Floor / Zone</label>
+            <input
+              type="text"
+              required
+              value={slotFloor}
+              onChange={(e) => setSlotFloor(e.target.value)}
+              placeholder="Level 1"
+              className={`${inputCls} bg-[#FFFFFF] py-1.5 text-xs`}
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-[#093C2D] mb-1">Bay Type</label>
+            <select
+              value={slotType}
+              onChange={(e) => setSlotType(e.target.value as typeof slotType)}
+              className={`${inputCls} bg-[#FFFFFF] py-1.5 text-xs`}
+            >
+              <option value="standard">Standard</option>
+              <option value="ev">EV Charging</option>
+              <option value="covered">Covered</option>
+              <option value="compact">Compact</option>
+              <option value="accessible">Accessible</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[11px] font-semibold text-[#093C2D] mb-1">Hourly Rate (₹)</label>
+            <input
+              type="number"
+              step="1"
+              min="1"
+              max="5000"
+              required
+              value={slotRate}
+              onChange={(e) => setSlotRate(e.target.value)}
+              className={`${inputCls} bg-[#FFFFFF] py-1.5 text-xs font-mono tabular-nums`}
+            />
+          </div>
+          <button
+            type="submit"
+            disabled={creatingSlot}
+            className="rounded-xl tangerine-cta px-3 py-2 text-xs disabled:opacity-60 whitespace-nowrap cursor-pointer"
+          >
+            {creatingSlot ? 'Adding...' : 'Add Bay'}
+          </button>
+        </form>
+
+        {slotsLoading ? (
+          <div className="py-6 text-center text-xs text-[#093C2D]/70">Loading bays...</div>
+        ) : slots.length === 0 ? (
+          <div className="py-6 text-center text-xs text-[#093C2D]/70">
+            No parking bays configured for this facility yet. Use the form above to add bays.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#0F5C45]/12 text-[11px] font-bold text-[#0F5C45] uppercase tracking-wider">
+                  <th className="py-2.5 px-3">Bay Code</th>
+                  <th className="py-2.5 px-3">Floor</th>
+                  <th className="py-2.5 px-3">Type</th>
+                  <th className="py-2.5 px-3">Rate</th>
+                  <th className="py-2.5 px-3">Status</th>
+                  <th className="py-2.5 px-3 text-right">Manage</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#0F5C45]/10 text-xs">
+                {slots.map((s) => (
+                  <tr key={s.id} className="hover:bg-[#F2F7F5]/70">
+                    <td className="py-2.5 px-3 font-mono font-bold text-[#093C2D]">{s.slot_code}</td>
+                    <td className="py-2.5 px-3 text-[#093C2D]/80">{s.floor}</td>
+                    <td className="py-2.5 px-3 capitalize text-[#093C2D]/80">{s.slot_type}</td>
+                    <td className="py-2.5 px-3 font-mono tabular-nums font-semibold text-[#0F5C45]">
+                      ₹{s.hourly_rate.toFixed(2)}/hr
+                    </td>
+                    <td className="py-2.5 px-3">
+                      <StatusIndicator status={s.status} />
+                    </td>
+                    <td className="py-2.5 px-3 text-right">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleChangeSlotStatus(s, 'available')}
+                          title="Set Available"
+                          className={`p-1.5 rounded-lg border cursor-pointer ${
+                            s.status === 'available'
+                              ? 'border-[#0F5C45] bg-[#0F5C45] text-[#FFFFFF]'
+                              : 'border-[#0F5C45]/20 bg-[#FFFFFF] text-[#0F5C45] hover:border-[#0F5C45]'
+                          }`}
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleChangeSlotStatus(s, 'maintenance')}
+                          title="Set Maintenance"
+                          className={`p-1.5 rounded-lg border cursor-pointer ${
+                            s.status === 'maintenance'
+                              ? 'border-[#093C2D] bg-[#F28C28] text-[#093C2D]'
+                              : 'border-[#0F5C45]/20 bg-[#FFFFFF] text-[#093C2D] hover:border-[#0F5C45]'
+                          }`}
+                        >
+                          <Wrench className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleChangeSlotStatus(s, 'disabled')}
+                          title="Disable Bay"
+                          className={`p-1.5 rounded-lg border cursor-pointer ${
+                            s.status === 'disabled'
+                              ? 'border-[#093C2D] bg-[#093C2D] text-[#FFFFFF]'
+                              : 'border-[#0F5C45]/20 bg-[#FFFFFF] text-[#093C2D]/70 hover:border-[#0F5C45]'
+                          }`}
+                        >
+                          <Ban className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSlot(s)}
+                          title="Delete Bay"
+                          className="p-1.5 rounded-lg border border-[#F28C28]/50 bg-[#FEF3E6] text-[#093C2D] hover:border-[#093C2D] cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    );
   };
 
   return (
     <div className="space-y-6">
       {error && (
-        <div className="flex items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-          <AlertCircle className="w-4 h-4 shrink-0" />
-          <span>{error}</span>
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-[#F28C28] bg-[#093C2D] px-4 py-3 text-xs text-[#FFFFFF]">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 text-[#F28C28]" />
+            <span>{error}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setError('')}
+            aria-label="Dismiss error"
+            className="text-[#FFFFFF]/75 hover:text-[#FFFFFF] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
       {activeSection === 'owner-dashboard' && (
         <>
-          <div>
-            <h1 className="text-xl font-bold text-slate-900">Parking Owner Overview</h1>
-            <p className="text-xs text-slate-500 mt-0.5">Monitor facility capacity, incoming reservations, and settled earnings</p>
+          {/* Emerald Executive Operator Console Header */}
+          <div className="emerald-surface rounded-2xl p-6 sm:p-7 text-[#FFFFFF] flex flex-wrap items-center justify-between gap-4">
+            <div className="space-y-1">
+              <div className="text-[11px] font-mono font-bold uppercase tracking-widest text-[#F28C28]">
+                Parking Owner Operator Console · Nagpur Network
+              </div>
+              <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#FFFFFF]">
+                Welcome back, {user.name}
+              </h1>
+              <p className="text-xs text-[#FFFFFF]/80">
+                Live bay occupancy, facility photo galleries, incoming driver reservations, and settled earnings
+              </p>
+            </div>
+            <div className="flex items-center gap-3">
+              <div className="text-right hidden sm:block pr-3 border-r border-[#FFFFFF]/20">
+                <div className="text-[11px] text-[#FFFFFF]/70">Occupancy</div>
+                <div className="font-mono text-lg font-bold text-[#F28C28] tabular-nums">{stats.occupancyRate}%</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  loadDashboard();
+                  onRefreshNotifications();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-xl tangerine-cta px-4 py-2 text-xs cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                <span>Refresh Live Data</span>
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">Owned Facilities</div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+          {/* 5 KPI Summary Cards */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className="white-card rounded-2xl p-4">
+              <div className="text-xs text-[#093C2D]/70 font-medium">Total Facilities</div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[#093C2D] mt-1">
                 {stats.totalLocations}
               </div>
-              <div className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
-                {stats.totalSlots} configured bays
+              <div className="text-[11px] text-[#0F5C45] mt-1">Nagpur portfolio</div>
+            </div>
+            <div className="white-card rounded-2xl p-4">
+              <div className="text-xs text-[#093C2D]/70 font-medium">Total Slots</div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[#093C2D] mt-1">
+                {stats.totalSlots}
+              </div>
+              <div className="text-[11px] text-[#0F5C45] mt-1 font-mono tabular-nums">
+                {stats.occupancyRate}% occupied
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">Live Occupancy</div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-                {stats.occupancyRate}%
+            <div className="white-card rounded-2xl p-4">
+              <div className="text-xs text-[#093C2D]/70 font-medium">Available Slots</div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[#0F5C45] mt-1">
+                {stats.availableSlots}
               </div>
-              <div className="text-xs text-emerald-700 mt-1 font-mono tabular-nums">
-                {stats.availableSlots} bays open now
-              </div>
+              <div className="text-[11px] text-[#093C2D]/70 mt-1">Open for reservation</div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">Incoming Bookings</div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
+            <div className="white-card rounded-2xl p-4">
+              <div className="text-xs text-[#093C2D]/70 font-medium">Active Bookings</div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[#093C2D] mt-1">
                 {stats.activeBookings}
               </div>
-              <div className="text-xs text-slate-500 mt-1 font-mono tabular-nums">
-                {stats.totalBookings} total reservations
+              <div className="text-[11px] text-[#0F5C45] mt-1 font-mono tabular-nums">
+                {stats.totalBookings} total records
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-lg p-4">
-              <div className="text-xs text-slate-500">Settled Earnings</div>
-              <div className="text-2xl font-bold font-mono tabular-nums text-slate-900 mt-1">
-                ₹{stats.totalEarnings.toFixed(2)}
+            <div className="rounded-2xl bg-[#F28C28] border border-[#093C2D]/15 p-4 text-[#093C2D] shadow-md">
+              <div className="text-xs font-bold text-[#093C2D]/85">Settled Earnings</div>
+              <div className="text-2xl font-bold font-mono tabular-nums text-[#093C2D] mt-1">
+                ₹{stats.totalEarnings.toFixed(0)}
               </div>
-              <div className="text-xs text-slate-500 mt-1">Net parking fees</div>
+              <div className="text-[11px] font-mono font-semibold tabular-nums text-[#093C2D]/85 mt-1">
+                {unreadNotifs} unread alert{unreadNotifs === 1 ? '' : 's'}
+              </div>
             </div>
           </div>
 
-          <RevenueChart
-            title="Daily Parking Earnings"
-            subtitle="Settled base parking revenue across your facilities"
-            data={data?.revenueSeries || []}
-            accentColor="#2563EB"
-          />
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7">
+              <RevenueChart
+                title="Daily Parking Earnings"
+                subtitle="Settled base parking revenue across your Nagpur facilities"
+                data={data?.revenueSeries || []}
+              />
+            </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-slate-900">Recent Incoming Reservations</h3>
-              <span className="text-xs text-slate-500 font-mono tabular-nums">{data?.bookings.length || 0} records</span>
+            <div className="lg:col-span-5 white-card rounded-2xl p-5 flex flex-col justify-between gap-4">
+              <div className="flex items-center justify-between border-b border-[#0F5C45]/12 pb-3">
+                <div className="flex items-center gap-2">
+                  <Bell className="w-4 h-4 text-[#0F5C45]" />
+                  <h3 className="font-display text-base font-semibold text-[#093C2D]">Recent Owner Alerts</h3>
+                </div>
+                <span className="font-mono text-xs font-bold rounded-md bg-[#F28C28] px-2 py-0.5 text-[#093C2D]">
+                  {unreadNotifs} unread
+                </span>
+              </div>
+
+              <div className="space-y-2.5 flex-1 overflow-y-auto max-h-52">
+                {notifications.length === 0 ? (
+                  <div className="text-xs text-[#093C2D]/65 py-8 text-center">
+                    No owner notifications yet. Alerts arrive automatically when customers book or cancel your slots.
+                  </div>
+                ) : (
+                  notifications.slice(0, 4).map((n) => (
+                    <div
+                      key={n.id}
+                      className={`rounded-xl border px-3 py-2.5 text-xs ${
+                        n.is_read
+                          ? 'border-[#0F5C45]/12 bg-[#F2F7F5] text-[#093C2D]/80'
+                          : 'border-[#F28C28]/50 bg-[#FEF3E6] text-[#093C2D]'
+                      }`}
+                    >
+                      <div className="font-bold text-[#093C2D]">{n.title}</div>
+                      <div className="text-[11px] mt-0.5 line-clamp-2 text-[#093C2D]/80">{n.message}</div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className="white-card rounded-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#0F5C45]/12 flex items-center justify-between bg-[#F2F7F5]">
+              <h3 className="font-display text-base font-semibold text-[#093C2D]">Recent Incoming Bookings</h3>
+              <span className="text-xs text-[#0F5C45] font-mono tabular-nums font-semibold">
+                {data?.bookings.length || 0} records
+              </span>
             </div>
             {!data || data.bookings.length === 0 ? (
-              <div className="p-8 text-center text-xs text-slate-500">
-                No customer bookings yet. Add a parking facility in My Facilities & Slots to start accepting bookings.
+              <div className="p-8 text-center text-xs text-[#093C2D]/70">
+                No customer bookings yet. Add a Nagpur facility in My Parking Facilities to start accepting bookings.
               </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <tr className="border-b border-[#0F5C45]/12 bg-[#E5EFE9]/55 text-[11px] font-bold text-[#0F5C45] uppercase tracking-wider">
                       <th className="py-2.5 px-4">Ref</th>
                       <th className="py-2.5 px-4">Driver</th>
                       <th className="py-2.5 px-4">Facility · Bay</th>
                       <th className="py-2.5 px-4">Status</th>
                       <th className="py-2.5 px-4 text-right">Earnings</th>
+                      <th className="py-2.5 px-4 text-right">Details</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200 text-xs">
+                  <tbody className="divide-y divide-[#0F5C45]/10 text-xs">
                     {data.bookings.slice(0, 6).map((b) => (
-                      <tr key={b.id}>
-                        <td className="py-2.5 px-4 font-mono font-semibold text-slate-900">{b.booking_ref}</td>
+                      <tr key={b.id} className="hover:bg-[#F2F7F5]/65">
+                        <td className="py-2.5 px-4 font-mono font-bold text-[#0F5C45]">{b.booking_ref}</td>
                         <td className="py-2.5 px-4">
-                          <div className="text-slate-900">{b.customer_name}</div>
-                          <div className="font-mono text-[11px] text-slate-500">{b.vehicle_plate}</div>
+                          <div className="text-[#093C2D] font-semibold">{b.customer_name}</div>
+                          <div className="font-mono text-[11px] text-[#093C2D]/65">{b.vehicle_plate}</div>
                         </td>
-                        <td className="py-2.5 px-4">
-                          {b.location_name} · <span className="font-mono">{b.slot_code}</span>
+                        <td className="py-2.5 px-4 text-[#093C2D]/85">
+                          {b.location_name} · <span className="font-mono font-semibold text-[#0F5C45]">{b.slot_code}</span>
                         </td>
                         <td className="py-2.5 px-4">
                           <StatusIndicator status={b.status} />
                         </td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
+                        <td className="py-2.5 px-4 text-right font-mono tabular-nums font-bold text-[#093C2D]">
                           ₹{b.base_amount.toFixed(2)}
+                        </td>
+                        <td className="py-2.5 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBooking(b)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#0F5C45]/25 bg-[#F2F7F5] px-2.5 py-1 text-[11px] font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>View</span>
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -408,27 +826,39 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
         <>
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
-              <h1 className="text-xl font-bold text-slate-900">Manage Parking Facilities & Slots</h1>
-              <p className="text-xs text-slate-500 mt-0.5">Add new garages, configure hourly rates, and manage bay availability</p>
+              <h1 className="font-display text-2xl font-semibold text-[#093C2D]">
+                My Parking Facilities &amp; Multi-Photo Gallery
+              </h1>
+              <p className="text-xs text-[#093C2D]/70 mt-0.5">
+                Register Nagpur parking lots, upload multiple authentic photos, preview before publishing, or replace/delete anytime
+              </p>
             </div>
             <button
               type="button"
               onClick={() => setShowAddLocation((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700 transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 rounded-xl tangerine-cta px-4 py-2.5 text-xs whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-4 h-4" />
-              <span>{showAddLocation ? 'Close Form' : 'Add Parking Location'}</span>
+              <span>{showAddLocation ? 'Close Form' : 'Add Nagpur Parking Location'}</span>
             </button>
           </div>
 
           {showAddLocation && (
-            <form onSubmit={handleCreateLocation} className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-              <h2 className="text-base font-semibold text-slate-900">Register New Parking Facility</h2>
+            <form onSubmit={handleCreateLocation} className="white-card rounded-2xl p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#0F5C45]/12 pb-3">
+                <h2 className="font-display text-lg font-semibold text-[#093C2D]">
+                  Register New Nagpur Parking Facility
+                </h2>
+                <span className="text-[11px] font-mono text-[#0F5C45] font-semibold">
+                  No stock photos auto-assigned · Nagpur exclusive
+                </span>
+              </div>
+
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-7 space-y-3.5">
+                <div className="lg:col-span-7 space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Facility Name</label>
+                      <label className="block text-xs font-semibold text-[#093C2D] mb-1">Facility Name</label>
                       <input
                         type="text"
                         required
@@ -436,24 +866,28 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                         value={locName}
                         onChange={(e) => setLocName(e.target.value)}
                         placeholder="Sitabuldi Multi-Level Smart Garage"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                        className={inputCls}
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">City &amp; State</label>
+                      <label className="block text-xs font-semibold text-[#093C2D] mb-1">
+                        City &amp; State (Nagpur Only)
+                      </label>
                       <input
                         type="text"
                         required
                         value={locCity}
                         onChange={(e) => setLocCity(e.target.value)}
                         placeholder="Nagpur, Maharashtra"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                        className={inputCls}
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Street / Locality Address</label>
+                    <label className="block text-xs font-semibold text-[#093C2D] mb-1">
+                      Nagpur Street / Locality Address
+                    </label>
                     <div className="flex gap-2">
                       <input
                         type="text"
@@ -461,12 +895,12 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                         value={locAddress}
                         onChange={(e) => setLocAddress(e.target.value)}
                         placeholder="Variety Square, Sitabuldi Main Road"
-                        className="flex-1 rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                        className={`${inputCls} flex-1`}
                       />
                       <button
                         type="button"
                         onClick={handleGeocodeAddress}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 whitespace-nowrap"
+                        className="inline-flex items-center gap-1 rounded-xl border border-[#0F5C45]/25 bg-[#F2F7F5] px-3 py-2 text-xs font-semibold text-[#0F5C45] hover:border-[#0F5C45] whitespace-nowrap cursor-pointer"
                       >
                         <Navigation className="w-3.5 h-3.5" />
                         <span>Find Pin</span>
@@ -474,9 +908,9 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-3 gap-3">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Hourly Rate (₹)</label>
+                      <label className="block text-xs font-semibold text-[#093C2D] mb-1">Rate (₹/hr)</label>
                       <input
                         type="number"
                         step="1"
@@ -485,11 +919,11 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                         required
                         value={locPrice}
                         onChange={(e) => setLocPrice(e.target.value)}
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums focus:border-blue-600 focus:outline-none"
+                        className={`${inputCls} font-mono tabular-nums`}
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Initial Bays</label>
+                      <label className="block text-xs font-semibold text-[#093C2D] mb-1">Initial Bays</label>
                       <input
                         type="number"
                         min="1"
@@ -497,38 +931,140 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                         required
                         value={initialSlots}
                         onChange={(e) => setInitialSlots(e.target.value)}
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono tabular-nums focus:border-blue-600 focus:outline-none"
+                        className={`${inputCls} font-mono tabular-nums`}
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Open Hours</label>
+                      <label className="block text-xs font-semibold text-[#093C2D] mb-1">Open Hours</label>
                       <input
                         type="text"
                         value={locOpenHours}
                         onChange={(e) => setLocOpenHours(e.target.value)}
                         placeholder="24/7"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                        className={inputCls}
                       />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-[#093C2D] mb-1">Vehicles</label>
+                      <select
+                        value={locVehicleTypes}
+                        onChange={(e) => setLocVehicleTypes(e.target.value as typeof locVehicleTypes)}
+                        className={inputCls}
+                      >
+                        <option value="2W & 4W">2W &amp; 4W</option>
+                        <option value="4W Only">4W Only</option>
+                        <option value="2W Only">2W Only</option>
+                      </select>
                     </div>
                   </div>
 
-                  <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Facility Visual Preset</label>
-                    <select
-                      value={locImage}
-                      onChange={(e) => setLocImage(e.target.value)}
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm bg-white focus:border-blue-600 focus:outline-none"
-                    >
-                      {FACILITY_IMAGES.map((img) => (
-                        <option key={img.url} value={img.url}>
-                          {img.label}
-                        </option>
-                      ))}
-                    </select>
+                  {/* Multi-Photo Upload + Preview Grid BEFORE Saving */}
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-semibold text-[#093C2D]">
+                        Facility Photos (Optional · Upload Multiple · {locImages.length}/6 queued)
+                      </label>
+                      {locImages.length > 0 && locImages.length < 6 && (
+                        <button
+                          type="button"
+                          onClick={() => draftFileInputRef.current?.click()}
+                          className="text-xs font-semibold text-[#0F5C45] underline hover:opacity-80 cursor-pointer"
+                        >
+                          + Add More Photos
+                        </button>
+                      )}
+                    </div>
+
+                    <input
+                      ref={draftFileInputRef}
+                      type="file"
+                      multiple
+                      accept="image/jpeg,image/png,image/webp"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files) handleDraftPhotoFiles(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+
+                    {locImages.length > 0 && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {locImages.map((imgUrl, idx) => (
+                          <div
+                            key={`${imgUrl}-${idx}`}
+                            className="rounded-xl border border-[#0F5C45]/20 overflow-hidden bg-[#FFFFFF]"
+                          >
+                            <div className="relative h-32">
+                              <img src={imgUrl} alt={`Facility preview ${idx + 1}`} className="w-full h-full object-cover" />
+                              <span className="absolute top-2 left-2 rounded-md bg-[#0F5C45] px-2 py-0.5 text-[10px] font-mono font-bold text-[#FFFFFF]">
+                                {idx === 0 ? 'Cover Photo' : `Photo ${idx + 1}`}
+                              </span>
+                            </div>
+                            <div className="p-2 flex items-center justify-between gap-2 bg-[#F2F7F5] border-t border-[#0F5C45]/12">
+                              <span className="text-[11px] font-mono text-[#093C2D]/70 truncate">{imgUrl}</span>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <label className="rounded-lg border border-[#0F5C45]/25 bg-[#FFFFFF] px-2 py-1 text-[11px] font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer">
+                                  Replace
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    className="hidden"
+                                    disabled={uploadingDraftPhoto}
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      if (f) handleDraftPhotoReplace(idx, f);
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  onClick={() => setLocImages((prev) => prev.filter((_, i) => i !== idx))}
+                                  className="rounded-lg border border-[#F28C28]/60 bg-[#FEF3E6] px-2 py-1 text-[11px] font-semibold text-[#093C2D] hover:border-[#093C2D] cursor-pointer"
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {locImages.length < 6 && (
+                      <div
+                        onDragOver={(e: DragEvent<HTMLDivElement>) => {
+                          e.preventDefault();
+                          setDragActive(true);
+                        }}
+                        onDragLeave={() => setDragActive(false)}
+                        onDrop={(e: DragEvent<HTMLDivElement>) => {
+                          e.preventDefault();
+                          setDragActive(false);
+                          if (e.dataTransfer.files) handleDraftPhotoFiles(e.dataTransfer.files);
+                        }}
+                        onClick={() => draftFileInputRef.current?.click()}
+                        className={`rounded-xl border-2 border-dashed p-5 text-center transition-colors cursor-pointer ${
+                          dragActive
+                            ? 'border-[#F28C28] bg-[#FEF3E6]'
+                            : 'border-[#0F5C45]/25 bg-[#F2F7F5] hover:border-[#0F5C45]'
+                        }`}
+                      >
+                        <UploadCloud className="w-7 h-7 text-[#0F5C45] mx-auto mb-2" />
+                        <div className="text-xs font-bold text-[#093C2D]">
+                          {uploadingDraftPhoto
+                            ? 'Uploading selected photos...'
+                            : 'Drag & drop one or multiple facility photos here, or click to browse'}
+                        </div>
+                        <div className="text-[11px] text-[#093C2D]/65 mt-1">
+                          JPEG, PNG, or WEBP up to 5 MB each. If left empty, a clean placeholder appears on the card.
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1.5">Amenities</label>
+                    <label className="block text-xs font-semibold text-[#093C2D] mb-1.5">Amenities</label>
                     <div className="flex flex-wrap gap-2">
                       {AMENITY_OPTIONS.map((am) => {
                         const checked = locAmenities.includes(am);
@@ -541,10 +1077,10 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                                 checked ? prev.filter((item) => item !== am) : [...prev, am],
                               )
                             }
-                            className={`rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                            className={`rounded-lg border px-2.5 py-1 text-xs transition-colors cursor-pointer ${
                               checked
-                                ? 'border-blue-600 bg-blue-50 text-blue-700 font-medium'
-                                : 'border-slate-200 text-slate-600 hover:bg-slate-50'
+                                ? 'border-[#0F5C45] bg-[#0F5C45] text-[#FFFFFF] font-semibold'
+                                : 'border-[#0F5C45]/20 bg-[#F2F7F5] text-[#093C2D] hover:border-[#0F5C45]'
                             }`}
                           >
                             {am}
@@ -555,20 +1091,20 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Description</label>
+                    <label className="block text-xs font-semibold text-[#093C2D] mb-1">Description</label>
                     <textarea
                       rows={2}
                       value={locDesc}
                       onChange={(e) => setLocDesc(e.target.value)}
                       placeholder="Access instructions, clearance height, EV fast chargers..."
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                      className={inputCls}
                     />
                   </div>
                 </div>
 
                 <div className="lg:col-span-5 space-y-2">
-                  <label className="block text-xs font-medium text-slate-700">
-                    Pin Exact Coordinates on OpenStreetMap
+                  <label className="block text-xs font-semibold text-[#093C2D]">
+                    Pin Exact Nagpur Coordinates on OpenStreetMap
                   </label>
                   <ParkingMap
                     locations={[]}
@@ -580,23 +1116,23 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                         setLocLng(lng);
                       },
                     }}
-                    heightClass="h-[320px]"
+                    heightClass="h-[380px]"
                   />
                 </div>
               </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#0F5C45]/12">
                 <button
                   type="button"
                   onClick={() => setShowAddLocation(false)}
-                  className="rounded-md border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="rounded-xl border border-[#0F5C45]/25 bg-[#F2F7F5] px-4 py-2 text-xs font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
-                  disabled={creatingLoc}
-                  className="rounded-md bg-slate-900 px-5 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-60"
+                  disabled={creatingLoc || uploadingDraftPhoto}
+                  className="rounded-xl tangerine-cta px-5 py-2 text-xs disabled:opacity-60 cursor-pointer"
                 >
                   {creatingLoc ? 'Publishing...' : 'Create Parking Location'}
                 </button>
@@ -604,263 +1140,287 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
             </form>
           )}
 
-          {/* Owned Locations Grid */}
+          {/* Owned Locations Grid with Multi-Photo Gallery, Add/Replace/Delete */}
           {!data || data.locations.length === 0 ? (
-            <div className="bg-white border border-slate-200 rounded-xl p-10 text-center">
-              <MapPin className="w-8 h-8 text-slate-400 mx-auto mb-3" />
-              <h3 className="text-sm font-semibold text-slate-900">No parking facilities registered under your account</h3>
-              <p className="text-xs text-slate-500 mt-1 mb-4">
-                Publish your first garage or parking lot to configure bays and receive reservations.
+            <div className="white-card rounded-2xl p-10 text-center">
+              <MapPin className="w-8 h-8 text-[#0F5C45]/45 mx-auto mb-3" />
+              <h3 className="text-sm font-bold text-[#093C2D]">No parking facilities registered under your account</h3>
+              <p className="text-xs text-[#093C2D]/70 mt-1 mb-4">
+                Publish your first Nagpur garage or parking lot to upload multiple photos, configure bays, and accept bookings.
               </p>
               <button
                 type="button"
                 onClick={() => setShowAddLocation(true)}
-                className="rounded-md bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-blue-700"
+                className="rounded-xl tangerine-cta px-4 py-2 text-xs cursor-pointer"
               >
-                Add First Location
+                Add First Nagpur Location
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {data.locations.map((loc) => (
-                <div key={loc.id} className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="text-sm font-semibold text-slate-900">{loc.name}</h3>
-                      <p className="text-xs text-slate-500 mt-0.5">
-                        {loc.address}, {loc.city}
-                      </p>
-                    </div>
-                    <StatusIndicator status={loc.is_active ? loc.approval_status : 'disabled'} />
-                  </div>
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              {data.locations.map((loc) => {
+                const isBusy = photoBusyLocId === loc.id;
+                const isDragging = dragLocId === loc.id;
+                const photos = getLocationPhotos(loc);
 
-                  <div className="grid grid-cols-3 gap-3 text-xs border-y border-slate-100 py-3">
-                    <div>
-                      <span className="text-slate-500 block">Base Rate</span>
-                      <div className="flex items-center gap-1 mt-0.5">
-                        <span className="font-mono font-semibold text-slate-900">₹{loc.price_per_hour.toFixed(2)}/hr</span>
+                return (
+                  <div key={loc.id} className="white-card rounded-2xl overflow-hidden flex flex-col">
+                    {/* Cover Photo + Multi-Upload Drop Zone */}
+                    <div
+                      onDragOver={(e: DragEvent<HTMLDivElement>) => {
+                        e.preventDefault();
+                        setDragLocId(loc.id);
+                      }}
+                      onDragLeave={() => setDragLocId(null)}
+                      onDrop={(e: DragEvent<HTMLDivElement>) => {
+                        e.preventDefault();
+                        setDragLocId(null);
+                        if (e.dataTransfer.files) handleLocationPhotoUpload(loc.id, e.dataTransfer.files);
+                      }}
+                      className={`relative h-48 bg-[#093C2D] border-b transition-colors ${
+                        isDragging ? 'border-[#F28C28] ring-2 ring-[#F28C28]' : 'border-[#0F5C45]/12'
+                      }`}
+                    >
+                      {photos.length > 0 ? (
+                        <img src={photos[0]} alt={loc.name} className="w-full h-full object-cover" />
+                      ) : (
+                        <div className="w-full h-full flex flex-col items-center justify-center bg-[#093C2D] text-[#FFFFFF]">
+                          <ImageOff className="w-7 h-7 text-[#F28C28]/80 mb-1.5" />
+                          <span className="text-xs font-semibold text-[#FFFFFF]">No Owner Photo Uploaded</span>
+                          <span className="text-[11px] text-[#FFFFFF]/70 mt-0.5">
+                            Drag &amp; drop photos here or click Add Photos
+                          </span>
+                        </div>
+                      )}
+
+                      <div className="absolute top-2.5 left-2.5 rounded-md bg-[#093C2D]/90 border border-[#FFFFFF]/20 px-2 py-0.5 text-[11px] font-mono font-bold text-[#FFFFFF] inline-flex items-center gap-1">
+                        <Images className="w-3 h-3 text-[#F28C28]" />
+                        <span>{photos.length}/8 photos</span>
+                      </div>
+
+                      <div className="absolute bottom-2.5 right-2.5 flex items-center gap-1.5">
+                        <label className="inline-flex items-center gap-1 rounded-lg bg-[#F28C28] border border-[#093C2D]/20 px-2.5 py-1.5 text-[11px] font-bold text-[#093C2D] hover:bg-[#F79E44] cursor-pointer">
+                          <UploadCloud className="w-3.5 h-3.5" />
+                          <span>{isBusy ? 'Saving...' : 'Add Photos'}</span>
+                          <input
+                            type="file"
+                            multiple
+                            accept="image/jpeg,image/png,image/webp"
+                            className="hidden"
+                            disabled={isBusy}
+                            onChange={(e) => {
+                              if (e.target.files) handleLocationPhotoUpload(loc.id, e.target.files);
+                              e.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </div>
+                    </div>
+
+                    {/* Multi-Photo Management Strip */}
+                    {photos.length > 0 && (
+                      <div className="px-4 py-2.5 bg-[#F2F7F5] border-b border-[#0F5C45]/12">
+                        <div className="flex items-center justify-between mb-2">
+                          <span className="text-[11px] font-semibold text-[#0F5C45]">
+                            Uploaded Gallery ({photos.length})
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => handleLocationPhotoDelete(loc.id)}
+                            className="text-[11px] font-semibold text-[#093C2D]/75 hover:text-[#0F5C45] underline cursor-pointer"
+                          >
+                            Clear All Photos
+                          </button>
+                        </div>
+                        <div className="flex gap-2 overflow-x-auto pb-1">
+                          {photos.map((photoUrl, idx) => (
+                            <div
+                              key={`${photoUrl}-${idx}`}
+                              className="w-28 shrink-0 rounded-lg border border-[#0F5C45]/20 bg-[#FFFFFF] overflow-hidden"
+                            >
+                              <div className="relative h-14">
+                                <img
+                                  src={photoUrl}
+                                  alt={`${loc.name} photo ${idx + 1}`}
+                                  className="w-full h-full object-cover"
+                                />
+                                <span className="absolute top-1 left-1 rounded bg-[#093C2D]/90 px-1.5 py-0.2 text-[9px] font-mono text-[#FFFFFF]">
+                                  {idx === 0 ? 'Cover' : `#${idx + 1}`}
+                                </span>
+                              </div>
+                              <div className="p-1 flex items-center justify-between gap-1 text-[10px]">
+                                <label className="rounded bg-[#F2F7F5] border border-[#0F5C45]/20 px-1.5 py-0.5 font-semibold text-[#0F5C45] cursor-pointer hover:border-[#0F5C45]">
+                                  Replace
+                                  <input
+                                    type="file"
+                                    accept="image/jpeg,image/png,image/webp"
+                                    className="hidden"
+                                    disabled={isBusy}
+                                    onChange={(e) => {
+                                      if (e.target.files?.[0]) {
+                                        handleLocationPhotoUpload(loc.id, e.target.files, photoUrl);
+                                      }
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                                <button
+                                  type="button"
+                                  disabled={isBusy}
+                                  onClick={() => handleLocationPhotoDelete(loc.id, photoUrl)}
+                                  className="rounded bg-[#FEF3E6] border border-[#F28C28]/40 px-1.5 py-0.5 font-semibold text-[#093C2D] cursor-pointer hover:border-[#093C2D]"
+                                >
+                                  Del
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="p-5 space-y-4">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <h3 className="font-display text-base font-semibold text-[#093C2D]">{loc.name}</h3>
+                          <p className="text-xs text-[#093C2D]/70 mt-0.5">
+                            {loc.address}, {loc.city}
+                          </p>
+                        </div>
+                        <StatusIndicator status={loc.is_active ? loc.approval_status : 'disabled'} />
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-3 text-xs border-y border-[#0F5C45]/12 py-3">
+                        <div>
+                          <span className="text-[#093C2D]/65 block">Base Rate</span>
+                          <div className="flex items-center gap-1 mt-0.5">
+                            <span className="font-mono font-bold text-[#0F5C45]">
+                              ₹{loc.price_per_hour.toFixed(0)}/hr
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateLocationRate(loc, loc.price_per_hour + 5)}
+                              title="Increase rate by ₹5"
+                              className="text-[11px] font-bold text-[#F28C28] underline ml-1 cursor-pointer"
+                            >
+                              +₹5
+                            </button>
+                          </div>
+                        </div>
+                        <div>
+                          <span className="text-[#093C2D]/65 block">Open Bays</span>
+                          <span className="font-mono tabular-nums font-bold text-[#093C2D]">
+                            {loc.available_slots}/{loc.total_slots}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#093C2D]/65 block">Vehicles</span>
+                          <span className="font-semibold text-[#093C2D]">{loc.vehicle_types || '2W & 4W'}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => loadLocationSlots(loc)}
+                            className="rounded-lg tangerine-cta px-3 py-1.5 text-xs whitespace-nowrap cursor-pointer"
+                          >
+                            Manage Bays
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleToggleLocationActive(loc)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#0F5C45]/25 bg-[#F2F7F5] px-3 py-1.5 text-xs font-semibold text-[#0F5C45] hover:border-[#0F5C45] whitespace-nowrap cursor-pointer"
+                          >
+                            <Power className="w-3.5 h-3.5" />
+                            <span>{loc.is_active ? 'Pause' : 'Activate'}</span>
+                          </button>
+                        </div>
                         <button
                           type="button"
-                          onClick={() => {
-                            const next = loc.price_per_hour + 5;
-                            handleUpdateLocationRate(loc, next);
-                          }}
-                          title="Increase rate by ₹5"
-                          className="text-[11px] text-blue-600 hover:underline ml-1"
+                          onClick={() => handleDeleteLocation(loc)}
+                          className="inline-flex items-center gap-1 rounded-lg border border-[#F28C28]/50 bg-[#FEF3E6] px-2.5 py-1.5 text-xs font-semibold text-[#093C2D] hover:border-[#093C2D] whitespace-nowrap cursor-pointer"
                         >
-                          +₹5
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Delete</span>
                         </button>
                       </div>
                     </div>
-                    <div>
-                      <span className="text-slate-500 block">Open Bays</span>
-                      <span className="font-mono tabular-nums font-semibold text-slate-900">
-                        {loc.available_slots}/{loc.total_slots}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-500 block">Hours</span>
-                      <span className="font-medium text-slate-800">{loc.open_hours}</span>
-                    </div>
                   </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => loadLocationSlots(loc)}
-                        className="rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap"
-                      >
-                        Manage Bays
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleToggleLocationActive(loc)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-                      >
-                        <Power className="w-3.5 h-3.5" />
-                        <span>{loc.is_active ? 'Pause' : 'Activate'}</span>
-                      </button>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteLocation(loc)}
-                      className="inline-flex items-center gap-1 rounded-md border border-red-200 px-2.5 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 whitespace-nowrap"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Delete</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
 
-          {/* Slot CRUD Drawer / Panel */}
-          {managingLoc && (
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4">
-                <div>
-                  <h3 className="text-base font-semibold text-slate-900">
-                    Parking Slots · {managingLoc.name}
-                  </h3>
-                  <p className="text-xs text-slate-500">Add new bays, toggle maintenance mode, or remove unused slots</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setManagingLoc(null)}
-                  className="text-xs font-medium text-slate-600 hover:text-slate-900"
-                >
-                  Close Slot Manager
-                </button>
-              </div>
-
-              <form onSubmit={handleAddSlot} className="grid grid-cols-1 sm:grid-cols-5 gap-3 items-end bg-slate-50 p-4 rounded-lg border border-slate-200">
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Bay Code</label>
-                  <input
-                    type="text"
-                    required
-                    value={slotCode}
-                    onChange={(e) => setSlotCode(e.target.value.toUpperCase())}
-                    placeholder="EV-03"
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono uppercase focus:border-blue-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Floor / Zone</label>
-                  <input
-                    type="text"
-                    required
-                    value={slotFloor}
-                    onChange={(e) => setSlotFloor(e.target.value)}
-                    placeholder="Level 1"
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Bay Type</label>
-                  <select
-                    value={slotType}
-                    onChange={(e) => setSlotType(e.target.value as typeof slotType)}
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs focus:border-blue-600 focus:outline-none"
-                  >
-                    <option value="standard">Standard</option>
-                    <option value="ev">EV Charging</option>
-                    <option value="covered">Covered</option>
-                    <option value="compact">Compact</option>
-                    <option value="accessible">Accessible</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[11px] font-medium text-slate-700 mb-1">Hourly Rate (₹)</label>
-                  <input
-                    type="number"
-                    step="1"
-                    min="1"
-                    max="5000"
-                    required
-                    value={slotRate}
-                    onChange={(e) => setSlotRate(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-mono tabular-nums focus:border-blue-600 focus:outline-none"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={creatingSlot}
-                  className="rounded-md bg-blue-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-60 whitespace-nowrap"
-                >
-                  {creatingSlot ? 'Adding...' : 'Add Bay'}
-                </button>
-              </form>
-
-              {slotsLoading ? (
-                <div className="py-6 text-center text-xs text-slate-500">Loading bays...</div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-[11px] font-semibold text-slate-600">
-                        <th className="py-2.5 px-3">Bay Code</th>
-                        <th className="py-2.5 px-3">Floor</th>
-                        <th className="py-2.5 px-3">Type</th>
-                        <th className="py-2.5 px-3">Rate</th>
-                        <th className="py-2.5 px-3">Status</th>
-                        <th className="py-2.5 px-3 text-right">Manage</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200 text-xs">
-                      {slots.map((s) => (
-                        <tr key={s.id}>
-                          <td className="py-2.5 px-3 font-mono font-semibold text-slate-900">{s.slot_code}</td>
-                          <td className="py-2.5 px-3 text-slate-600">{s.floor}</td>
-                          <td className="py-2.5 px-3 capitalize text-slate-700">{s.slot_type}</td>
-                          <td className="py-2.5 px-3 font-mono tabular-nums text-slate-900">₹{s.hourly_rate.toFixed(2)}/hr</td>
-                          <td className="py-2.5 px-3">
-                            <StatusIndicator status={s.status} />
-                          </td>
-                          <td className="py-2.5 px-3 text-right">
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => handleChangeSlotStatus(s, 'available')}
-                                title="Set Available"
-                                className="p-1.5 rounded border border-slate-200 text-emerald-700 hover:bg-emerald-50"
-                              >
-                                <CheckCircle2 className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleChangeSlotStatus(s, 'maintenance')}
-                                title="Set Maintenance"
-                                className="p-1.5 rounded border border-slate-200 text-amber-700 hover:bg-amber-50"
-                              >
-                                <Wrench className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleChangeSlotStatus(s, 'disabled')}
-                                title="Disable Bay"
-                                className="p-1.5 rounded border border-slate-200 text-slate-600 hover:bg-slate-100"
-                              >
-                                <Ban className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteSlot(s)}
-                                title="Delete Bay"
-                                className="p-1.5 rounded border border-red-200 text-red-700 hover:bg-red-50"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
-          )}
+          {renderSlotManagerPanel(true)}
         </>
+      )}
+
+      {activeSection === 'owner-slots' && (
+        <div className="space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h1 className="font-display text-2xl font-semibold text-[#093C2D]">Manage Parking Slots</h1>
+              <p className="text-xs text-[#093C2D]/70 mt-0.5">
+                Configure individual bays, EV charging spots, rates, and maintenance availability per Nagpur facility
+              </p>
+            </div>
+            {data && data.locations.length > 0 && (
+              <div className="flex items-center gap-2">
+                <Building2 className="w-4 h-4 text-[#0F5C45]" />
+                <select
+                  value={managingLoc?.id || data.locations[0].id}
+                  onChange={(e) => {
+                    const selected = data.locations.find((l) => l.id === e.target.value);
+                    if (selected) loadLocationSlots(selected);
+                  }}
+                  className="rounded-xl border border-[#0F5C45]/25 bg-[#FFFFFF] px-3.5 py-2 text-xs font-semibold text-[#093C2D] focus:border-[#0F5C45] focus:outline-none cursor-pointer"
+                >
+                  {data.locations.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.name} ({loc.available_slots}/{loc.total_slots} open)
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+          </div>
+
+          {!data || data.locations.length === 0 ? (
+            <div className="white-card rounded-2xl p-10 text-center">
+              <MapPin className="w-8 h-8 text-[#0F5C45]/45 mx-auto mb-3" />
+              <h3 className="text-sm font-bold text-[#093C2D]">No parking facilities yet</h3>
+              <p className="text-xs text-[#093C2D]/70 mt-1">
+                Create a facility under My Parking Facilities first to manage its individual parking bays.
+              </p>
+            </div>
+          ) : (
+            renderSlotManagerPanel(false)
+          )}
+        </div>
       )}
 
       {activeSection === 'owner-bookings' && (
         <div className="space-y-4">
           <div>
-            <h1 className="text-xl font-bold text-slate-900">Facility Bookings & Earnings</h1>
-            <p className="text-xs text-slate-500 mt-0.5">Complete ledger of customer reservations across your parking locations</p>
+            <h1 className="font-display text-2xl font-semibold text-[#093C2D]">Facility Bookings &amp; Earnings</h1>
+            <p className="text-xs text-[#093C2D]/70 mt-0.5">
+              Complete ledger of customer reservations across your Nagpur parking locations
+            </p>
           </div>
 
-          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+          <div className="white-card rounded-2xl overflow-hidden">
             {!data || data.bookings.length === 0 ? (
-              <div className="p-10 text-center text-xs text-slate-500">No bookings recorded for your locations yet.</div>
+              <div className="p-10 text-center text-xs text-[#093C2D]/70">
+                No bookings recorded for your locations yet.
+              </div>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
-                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-semibold text-slate-600">
+                    <tr className="border-b border-[#0F5C45]/12 bg-[#F2F7F5] text-[11px] font-bold text-[#0F5C45] uppercase tracking-wider">
                       <th className="py-3 px-4">Ref</th>
                       <th className="py-3 px-4">Customer</th>
                       <th className="py-3 px-4">Location · Bay</th>
@@ -868,22 +1428,24 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                       <th className="py-3 px-4">Status</th>
                       <th className="py-3 px-4">Payment</th>
                       <th className="py-3 px-4 text-right">Owner Earnings</th>
+                      <th className="py-3 px-4 text-right">Inspect</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-200 text-xs">
+                  <tbody className="divide-y divide-[#0F5C45]/10 text-xs">
                     {data.bookings.map((b) => (
-                      <tr key={b.id} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-4 font-mono font-semibold text-slate-900">{b.booking_ref}</td>
+                      <tr key={b.id} className="hover:bg-[#F2F7F5]/65">
+                        <td className="py-3 px-4 font-mono font-bold text-[#0F5C45]">{b.booking_ref}</td>
                         <td className="py-3 px-4">
-                          <div className="text-slate-900 font-medium">{b.customer_name}</div>
-                          <div className="text-[11px] text-slate-500 font-mono">{b.vehicle_plate}</div>
+                          <div className="text-[#093C2D] font-semibold">{b.customer_name}</div>
+                          <div className="text-[11px] text-[#093C2D]/65 font-mono">{b.vehicle_plate}</div>
                         </td>
-                        <td className="py-3 px-4">
-                          <div>{b.location_name}</div>
-                          <div className="text-[11px] text-slate-500 font-mono">Bay {b.slot_code}</div>
+                        <td className="py-3 px-4 text-[#093C2D]/85">
+                          <div className="font-medium text-[#093C2D]">{b.location_name}</div>
+                          <div className="text-[11px] text-[#0F5C45] font-mono">Bay {b.slot_code}</div>
                         </td>
-                        <td className="py-3 px-4 font-mono tabular-nums text-slate-600">
-                          {new Date(b.start_time).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })} ({b.hours}h)
+                        <td className="py-3 px-4 font-mono tabular-nums text-[#093C2D]/80">
+                          {new Date(b.start_time).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' })} (
+                          {b.hours}h)
                         </td>
                         <td className="py-3 px-4">
                           <StatusIndicator status={b.status} />
@@ -891,8 +1453,18 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                         <td className="py-3 px-4">
                           <StatusIndicator status={b.payment_status} />
                         </td>
-                        <td className="py-3 px-4 text-right font-mono tabular-nums font-semibold text-slate-900">
+                        <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-[#093C2D]">
                           ₹{b.base_amount.toFixed(2)}
+                        </td>
+                        <td className="py-3 px-4 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedBooking(b)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#0F5C45]/25 bg-[#F2F7F5] px-2.5 py-1 text-[11px] font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>Details</span>
+                          </button>
                         </td>
                       </tr>
                     ))}
@@ -900,6 +1472,62 @@ export function OwnerViews({ activeSection }: OwnerViewsProps) {
                 </table>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {activeSection === 'owner-notifications' && (
+        <NotificationsPanel notifications={notifications} onRefresh={onRefreshNotifications} />
+      )}
+
+      {/* Owner Booking Detail Modal */}
+      {selectedBooking && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#093C2D]/75 backdrop-blur-xs p-4">
+          <div className="white-card rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
+            <div className="px-6 py-4 border-b border-[#FFFFFF]/15 bg-[#0F5C45] text-[#FFFFFF] flex items-center justify-between">
+              <div>
+                <h3 className="font-display text-base font-semibold text-[#FFFFFF]">
+                  Booking Details · {selectedBooking.booking_ref}
+                </h3>
+                <p className="text-xs text-[#F28C28] mt-0.5">{selectedBooking.location_name}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedBooking(null)}
+                className="p-1.5 rounded-lg text-[#FFFFFF]/80 hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/10 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-6 space-y-2.5 text-xs bg-[#FFFFFF]">
+              {[
+                ['Customer Name', selectedBooking.customer_name || 'Verified Driver'],
+                ['Customer Email', selectedBooking.customer_email || '—'],
+                ['Vehicle Plate', selectedBooking.vehicle_plate],
+                ['Parking Bay', `${selectedBooking.slot_code} (${selectedBooking.slot_type || 'standard'})`],
+                ['Arrival', new Date(selectedBooking.start_time).toLocaleString('en-IN')],
+                ['Departure', new Date(selectedBooking.end_time).toLocaleString('en-IN')],
+                ['Duration', `${selectedBooking.hours} hrs`],
+                ['Base Earnings', `₹${selectedBooking.base_amount.toFixed(2)}`],
+                ['Platform & GST Fee', `₹${selectedBooking.service_fee.toFixed(2)}`],
+                ['Gross Paid', `₹${selectedBooking.total_amount.toFixed(2)}`],
+                ['Transaction ID', selectedBooking.transaction_id || 'Pending'],
+              ].map(([label, val]) => (
+                <div key={label} className="flex items-center justify-between py-2 border-b border-[#0F5C45]/10">
+                  <span className="text-[#093C2D]/70">{label}</span>
+                  <span className="font-mono text-[#093C2D] font-semibold text-right">{val}</span>
+                </div>
+              ))}
+            </div>
+            <div className="px-6 py-3.5 border-t border-[#0F5C45]/12 flex justify-end bg-[#F2F7F5]">
+              <button
+                type="button"
+                onClick={() => setSelectedBooking(null)}
+                className="rounded-xl tangerine-cta px-4 py-2 text-xs cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}

@@ -16,7 +16,7 @@ interface ParkingMapProps {
 }
 
 export function ParkingMap({
-  locations,
+  locations = [],
   selectedLocationId,
   onSelectLocation,
   focusCoords,
@@ -26,12 +26,13 @@ export function ParkingMap({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const safeLocations = Array.isArray(locations) ? locations : [];
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
 
-    const initialLat = interactivePicker?.lat ?? locations[0]?.latitude ?? 21.1458;
-    const initialLng = interactivePicker?.lng ?? locations[0]?.longitude ?? 79.0882;
+    const initialLat = interactivePicker?.lat ?? safeLocations[0]?.latitude ?? 21.1458;
+    const initialLng = interactivePicker?.lng ?? safeLocations[0]?.longitude ?? 79.0802;
 
     const map = L.map(containerRef.current, {
       center: [initialLat, initialLng],
@@ -78,9 +79,9 @@ export function ParkingMap({
     if (interactivePicker) {
       const pickerIcon = L.divIcon({
         className: 'parkease-picker-pin',
-        html: `<div style="width:28px;height:28px;border-radius:8px;background:#2563EB;border:3px solid #fff;box-shadow:0 4px 12px rgba(15,23,42,0.3);display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700;font-size:12px;">P</div>`,
-        iconSize: [28, 28],
-        iconAnchor: [14, 14],
+        html: `<div style="width:30px;height:30px;border-radius:8px;background:#0F5C45;border:2px solid #F28C28;box-shadow:0 4px 14px rgba(9,60,45,0.35);display:flex;align-items:center;justify-content:center;color:#FFFFFF;font-weight:800;font-size:12px;">P</div>`,
+        iconSize: [30, 30],
+        iconAnchor: [15, 15],
       });
       L.marker([interactivePicker.lat, interactivePicker.lng], { icon: pickerIcon }).addTo(group);
       map.setView([interactivePicker.lat, interactivePicker.lng], Math.max(map.getZoom(), 13));
@@ -88,19 +89,23 @@ export function ParkingMap({
     }
 
     const bounds: L.LatLngTuple[] = [];
-    for (const loc of locations) {
+    for (const loc of safeLocations) {
       const isSelected = loc.id === selectedLocationId;
       const hasSlots = loc.available_slots > 0;
-      const bgColor = isSelected ? '#2563EB' : hasSlots ? '#0F172A' : '#64748B';
+      const bgColor = isSelected ? '#F28C28' : '#0F5C45';
+      const textColor = isSelected ? '#093C2D' : '#FFFFFF';
+      const borderColor = isSelected ? '#093C2D' : hasSlots ? '#F28C28' : '#FFFFFF';
+      const availColor = isSelected ? '#093C2D' : hasSlots ? '#F28C28' : 'rgba(255,255,255,0.6)';
       const safePrice = Number.isFinite(Number(loc.price_per_hour)) ? Number(loc.price_per_hour) : 0;
       const safeAvail = Number.isFinite(Number(loc.available_slots)) ? Number(loc.available_slots) : 0;
       const safeTotal = Number.isFinite(Number(loc.total_slots)) ? Number(loc.total_slots) : 0;
+
       const markerIcon = L.divIcon({
         className: 'parkease-price-pin',
-        html: `<div style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:6px;background:${bgColor};color:#fff;font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:600;border:2px solid #fff;box-shadow:0 4px 10px rgba(15,23,42,0.22);white-space:nowrap;">
+        html: `<div style="display:inline-flex;align-items:center;gap:4px;padding:4px 8px;border-radius:7px;background:${bgColor};color:${textColor};font-family:'JetBrains Mono',monospace;font-size:11px;font-weight:700;border:1.5px solid ${borderColor};box-shadow:0 6px 14px rgba(9,60,45,0.28);white-space:nowrap;">
           <span>₹${Number.isInteger(safePrice) ? safePrice : safePrice.toFixed(2)}</span>
-          <span style="opacity:0.65;">·</span>
-          <span style="color:${hasSlots ? '#4ADE80' : '#FCA5A5'};">${safeAvail}</span>
+          <span style="opacity:0.55;">·</span>
+          <span style="color:${availColor};">${safeAvail}</span>
         </div>`,
         iconSize: [86, 28],
         iconAnchor: [43, 14],
@@ -123,7 +128,7 @@ export function ParkingMap({
     if (focusCoords) {
       map.setView([focusCoords.lat, focusCoords.lng], 14, { animate: true });
     } else if (selectedLocationId) {
-      const sel = locations.find((l) => l.id === selectedLocationId);
+      const sel = safeLocations.find((l) => l.id === selectedLocationId);
       if (sel) {
         map.panTo([sel.latitude, sel.longitude], { animate: true });
       }
@@ -133,11 +138,11 @@ export function ParkingMap({
   }, [locations, selectedLocationId, focusCoords, interactivePicker, onSelectLocation]);
 
   return (
-    <div className={`relative w-full ${heightClass} rounded-lg overflow-hidden border border-slate-200 bg-slate-100`}>
+    <div className={`relative w-full ${heightClass} rounded-xl overflow-hidden border border-[#0F5C45]/15 bg-[#F2F7F5]`}>
       <div ref={containerRef} className="w-full h-full" />
       {interactivePicker && (
-        <div className="absolute bottom-3 left-3 z-[400] bg-white/95 backdrop-blur-xs border border-slate-200 px-3 py-1.5 rounded-md text-xs text-slate-700 font-mono tabular-nums shadow-xs">
-          Click map to set pin · {interactivePicker.lat.toFixed(5)}, {interactivePicker.lng.toFixed(5)}
+        <div className="absolute bottom-3 left-3 z-[400] bg-[#093C2D]/95 text-[#FFFFFF] border border-[#F28C28] px-3 py-1.5 rounded-lg text-xs font-mono tabular-nums shadow-lg">
+          Click Nagpur map to set pin · {interactivePicker.lat.toFixed(5)}, {interactivePicker.lng.toFixed(5)}
         </div>
       )}
     </div>

@@ -3,8 +3,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
-import type { Request, Response } from 'express';
-import { db, logActivity } from './server/db.ts';
+import type { NextFunction, Request, Response } from 'express';
+import { db, logActivity, createNotification } from './server/db.ts';
 import {
   hashPassword,
   optionalAuth,
@@ -18,6 +18,11 @@ import {
 
 const PORT = Number(process.env.PORT || 3000);
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const UPLOADS_DIR = path.resolve(process.cwd(), 'data', 'uploads');
+if (!fs.existsSync(UPLOADS_DIR)) {
+  fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+}
+const SAFE_UPLOAD_NAME_REGEX = /^owner_[a-f0-9-]+\.(jpg|png|webp)$/;
 const ALLOWED_IMAGE_PATHS = new Set([
   '/src/assets/images/real_guwahati_multilevel.jpg',
   '/src/assets/images/real_hyd_ev_charging.jpg',
@@ -36,6 +41,72 @@ const ALLOWED_IMAGE_PATHS = new Set([
   '/src/assets/images/real_vaishali_metro_parking.jpg',
   '/src/assets/images/real_mumbai_airport_t2.jpg',
 ]);
+
+function parseAndSaveImageDataUrl(dataUrl: unknown): string {
+  if (typeof dataUrl !== 'string') {
+    throw new Error('Image payload must be a base64 data URL.');
+  }
+  const match = dataUrl.match(/^data:image\/(jpeg|jpg|png|webp);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) {
+    throw new Error('Only JPEG, PNG, or WEBP images are supported.');
+  }
+  const declaredExt = match[1] === 'jpeg' || match[1] === 'jpg' ? 'jpg' : match[1];
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length === 0 || buffer.length > 5 * 1024 * 1024) {
+    throw new Error('Image size must be under 5 MB.');
+  }
+
+  const isJpeg = buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff;
+  const isPng =
+    buffer.length >= 4 && buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4e && buffer[3] === 0x47;
+  const isWebp =
+    buffer.length >= 12 &&
+    buffer.toString('ascii', 0, 4) === 'RIFF' &&
+    buffer.toString('ascii', 8, 12) === 'WEBP';
+
+  if (
+    (declaredExt === 'jpg' && !isJpeg) ||
+    (declaredExt === 'png' && !isPng) ||
+    (declaredExt === 'webp' && !isWebp)
+  ) {
+    throw new Error('Uploaded file contents do not match declared image format.');
+  }
+
+  const filename = `owner_${crypto.randomUUID()}.${declaredExt}`;
+  const targetPath = path.resolve(UPLOADS_DIR, filename);
+  if (!targetPath.startsWith(UPLOADS_DIR + path.sep)) {
+    throw new Error('Invalid upload target path.');
+  }
+  fs.writeFileSync(targetPath, buffer);
+  return `/api/uploads/${filename}`;
+}
+
+function deleteLocalUploadIfOwned(imageUrl: string): void {
+  if (!imageUrl || !imageUrl.startsWith('/api/uploads/')) return;
+  const filename = imageUrl.slice('/api/uploads/'.length);
+  if (!SAFE_UPLOAD_NAME_REGEX.test(filename)) return;
+  const filePath = path.resolve(UPLOADS_DIR, filename);
+  if (!filePath.startsWith(UPLOADS_DIR + path.sep)) return;
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // ignore cleanup failure
+  }
+}
+
+function isValidImageReference(rawImg: string): boolean {
+  if (!rawImg) return true;
+  if (ALLOWED_IMAGE_PATHS.has(rawImg)) return true;
+  if (rawImg.startsWith('/api/uploads/')) {
+    const filename = rawImg.slice('/api/uploads/'.length);
+    if (!SAFE_UPLOAD_NAME_REGEX.test(filename)) return false;
+    const filePath = path.resolve(UPLOADS_DIR, filename);
+    return filePath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(filePath);
+  }
+  return false;
+}
 
 function cleanString(value: unknown, maxLen = 200): string {
   if (typeof value !== 'string') return '';
@@ -87,6 +158,36 @@ function isSlotBookedInWindow(slotId: string, startIso: string, endIso: string):
   return Boolean(conflict);
 }
 
+function parseImageUrls(row: Record<string, unknown>): string[] {
+  let list: string[] = [];
+  if (typeof row.image_urls === 'string' && row.image_urls.trim()) {
+    try {
+      const parsed = JSON.parse(row.image_urls);
+      if (Array.isArray(parsed)) {
+        list = parsed.filter((u): u is string => typeof u === 'string' && u.trim().length > 0);
+      }
+    } catch {
+      list = [];
+    }
+  }
+  const primary = typeof row.image_url === 'string' ? row.image_url.trim() : '';
+  if (list.length === 0 && primary) {
+    list = [primary];
+  }
+  return Array.from(new Set(list)).slice(0, 8);
+}
+
+function getSystemSetting(key: string, fallback: string): string {
+  const row = db.prepare('SELECT value FROM system_settings WHERE key = ?').get(key) as { value: string } | undefined;
+  return row?.value ?? fallback;
+}
+
+function getPlatformFeeRate(): number {
+  const pct = Number(getSystemSetting('platform_fee_percent', '8'));
+  if (Number.isNaN(pct) || pct < 0 || pct > 30) return 0.08;
+  return pct / 100;
+}
+
 function buildLocationWithStats(row: Record<string, unknown>, startIso: string, endIso: string): Record<string, unknown> {
   const locationId = String(row.id);
   const slots = db
@@ -117,10 +218,16 @@ function buildLocationWithStats(row: Record<string, unknown>, startIso: string, 
     amenities = [];
   }
 
+  const imageUrls = parseImageUrls(row);
+
   return {
     ...row,
+    image_url: imageUrls[0] || '',
+    image_urls: imageUrls,
     amenities,
+    vehicle_types: typeof row.vehicle_types === 'string' && row.vehicle_types ? row.vehicle_types : '2W & 4W',
     is_active: Boolean(row.is_active),
+    is_demo: row.owner_id === 'usr_partner_metro',
     total_slots: slots.length,
     available_slots: availableCount,
     available_ev_slots: evCount,
@@ -129,12 +236,30 @@ function buildLocationWithStats(row: Record<string, unknown>, startIso: string, 
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '1mb' }));
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const limit = req.path.startsWith('/api/owner/photos') || req.path.endsWith('/photo') ? '8mb' : '1mb';
+  express.json({ limit })(req, res, next);
+});
 
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   next();
+});
+
+app.get('/api/uploads/:filename', (req: Request, res: Response) => {
+  const filename = cleanString(req.params.filename, 120);
+  if (!SAFE_UPLOAD_NAME_REGEX.test(filename)) {
+    res.status(404).json({ error: 'Image not found.' });
+    return;
+  }
+  const filePath = path.resolve(UPLOADS_DIR, filename);
+  if (!filePath.startsWith(UPLOADS_DIR + path.sep) || !fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'Image not found.' });
+    return;
+  }
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(filePath);
 });
 
 // ==================== HEALTH ====================
@@ -318,10 +443,19 @@ app.post('/api/auth/register', (req: Request, res: Response) => {
   const now = new Date().toISOString();
   const passwordHash = hashPassword(password);
 
-  db.prepare(
-    `INSERT INTO users (id, name, email, password_hash, role, phone, vehicle_plate, vehicle_model, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
-  ).run(id, name, email, passwordHash, roleRaw, phone, vehiclePlate, vehicleModel, now);
+  try {
+    db.prepare(
+      `INSERT INTO users (id, name, email, password_hash, role, phone, vehicle_plate, vehicle_model, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
+    ).run(id, name, email, passwordHash, roleRaw, phone, vehiclePlate, vehicleModel, now);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('UNIQUE constraint failed')) {
+      res.status(409).json({ error: 'An account with this email already exists.' });
+      return;
+    }
+    throw err;
+  }
 
   logActivity({ id, name, role: roleRaw }, 'USER_REGISTERED', 'user', id, `Registered new ${roleRaw} account (${email}).`);
 
@@ -383,18 +517,22 @@ app.patch('/api/auth/profile', requireAuth, (req: AuthedRequest, res: Response) 
   res.json({ user: updated });
 });
 
-// ==================== OPENSTREETMAP GEOCODER PROXY ====================
+// ==================== OPENSTREETMAP GEOCODER PROXY (NAGPUR ONLY) ====================
 app.get('/api/geocode', async (req: Request, res: Response) => {
-  const q = cleanString(req.query.q, 140);
-  if (q.length < 2) {
+  const rawQ = cleanString(req.query.q, 140);
+  if (rawQ.length < 2) {
     res.status(400).json({ error: 'Search query must be at least 2 characters.' });
     return;
   }
+
+  const q = rawQ.toLowerCase().includes('nagpur') ? rawQ : `${rawQ}, Nagpur, Maharashtra, India`;
 
   try {
     const url = new URL('https://nominatim.openstreetmap.org/search');
     url.searchParams.set('format', 'json');
     url.searchParams.set('limit', '5');
+    url.searchParams.set('viewbox', '78.90,21.30,79.28,20.95');
+    url.searchParams.set('bounded', '1');
     url.searchParams.set('q', q);
 
     const response = await fetch(url.toString(), {
@@ -415,11 +553,13 @@ app.get('/api/geocode', async (req: Request, res: Response) => {
       lon: string;
     }>;
     res.json({
-      results: results.map((r) => ({
-        displayName: r.display_name,
-        lat: Number(r.lat),
-        lng: Number(r.lon),
-      })),
+      results: results
+        .map((r) => ({
+          displayName: r.display_name,
+          lat: Number(r.lat),
+          lng: Number(r.lon),
+        }))
+        .filter((r) => r.lat >= 20.95 && r.lat <= 21.3 && r.lng >= 78.9 && r.lng <= 79.28),
     });
   } catch {
     res.json({ results: [] });
@@ -437,11 +577,12 @@ function haversineKm(lat1: number, lon1: number, lat2: number, lon2: number): nu
   return Number((R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))).toFixed(1));
 }
 
-// ==================== PUBLIC / CUSTOMER LOCATIONS ====================
+// ==================== PUBLIC / CUSTOMER LOCATIONS (NAGPUR ONLY) ====================
 app.get('/api/locations', optionalAuth, (req: AuthedRequest, res: Response) => {
   const q = cleanString(req.query.q, 100).toLowerCase();
   const city = cleanString(req.query.city, 60).toLowerCase();
   const slotType = cleanString(req.query.slotType, 30).toLowerCase();
+  const vehicleType = cleanString(req.query.vehicleType, 20).toLowerCase();
   const maxPrice = Number(req.query.maxPrice);
   const nearLat = req.query.nearLat !== undefined ? Number(req.query.nearLat) : NaN;
   const nearLng = req.query.nearLng !== undefined ? Number(req.query.nearLng) : NaN;
@@ -457,29 +598,45 @@ app.get('/api/locations', optionalAuth, (req: AuthedRequest, res: Response) => {
   const startIso = window ? window.startIso : new Date().toISOString();
   const endIso = window ? window.endIso : new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
 
+  const savedSet = new Set<string>();
+  if (req.user) {
+    const savedRows = db.prepare('SELECT location_id FROM saved_locations WHERE user_id = ?').all(req.user.id) as Array<{
+      location_id: string;
+    }>;
+    for (const s of savedRows) {
+      savedSet.add(s.location_id);
+    }
+  }
+
   const rows = db
     .prepare(
       `SELECT l.*, u.name AS owner_name
        FROM parking_locations l
        JOIN users u ON l.owner_id = u.id
-       WHERE l.is_active = 1 AND l.approval_status = 'approved'
+       WHERE l.is_active = 1
+         AND l.approval_status = 'approved'
+         AND LOWER(l.city) LIKE '%nagpur%'
        ORDER BY l.created_at DESC`,
     )
     .all() as Array<Record<string, unknown>>;
 
   let enriched = rows.map((r) => {
     const loc = buildLocationWithStats(r, startIso, endIso);
+    loc.is_saved = savedSet.has(String(loc.id));
     if (hasCoords) {
       loc.distance_km = haversineKm(nearLat, nearLng, Number(loc.latitude), Number(loc.longitude));
     }
     return loc;
   });
 
-  if (city) {
-    enriched = enriched.filter((loc) => String(loc.city).toLowerCase().includes(city));
+  if (city && city !== 'nagpur') {
+    enriched = enriched.filter((loc) => `${loc.name} ${loc.address} ${loc.city}`.toLowerCase().includes(city));
   }
   if (!Number.isNaN(maxPrice) && maxPrice > 0) {
     enriched = enriched.filter((loc) => Number(loc.price_per_hour) <= maxPrice);
+  }
+  if (vehicleType && vehicleType !== 'all') {
+    enriched = enriched.filter((loc) => String(loc.vehicle_types || '2W & 4W').toLowerCase().includes(vehicleType));
   }
   if (slotType && slotType !== 'all') {
     const matchingLocationIds = new Set(
@@ -503,7 +660,6 @@ app.get('/api/locations', optionalAuth, (req: AuthedRequest, res: Response) => {
     if (textMatched.length > 0) {
       enriched = textMatched;
     } else if (hasCoords) {
-      // When map geocoded an area without an exact text match, show nearest available facilities
       fallbackNearby = true;
     } else {
       enriched = [];
@@ -594,7 +750,7 @@ app.post('/api/bookings/quote', (req: Request, res: Response) => {
 
   const hourlyRate = Number(slot.hourly_rate);
   const baseAmount = Number((window.hours * hourlyRate).toFixed(2));
-  const serviceFee = Number((baseAmount * 0.08).toFixed(2));
+  const serviceFee = Number((baseAmount * getPlatformFeeRate()).toFixed(2));
   const totalAmount = Number((baseAmount + serviceFee).toFixed(2));
 
   res.json({
@@ -637,7 +793,7 @@ app.post('/api/bookings', requireAuth, (req: AuthedRequest, res: Response) => {
 
     const slot = db
       .prepare(
-        `SELECT s.*, l.name AS location_name, l.is_active, l.approval_status
+        `SELECT s.*, l.name AS location_name, l.owner_id AS owner_id, l.is_active, l.approval_status
          FROM parking_slots s
          JOIN parking_locations l ON s.location_id = l.id
          WHERE s.id = ? AND s.location_id = ?`,
@@ -684,7 +840,7 @@ app.post('/api/bookings', requireAuth, (req: AuthedRequest, res: Response) => {
 
     const hourlyRate = Number(slot.hourly_rate);
     const baseAmount = Number((window.hours * hourlyRate).toFixed(2));
-    const serviceFee = Number((baseAmount * 0.08).toFixed(2));
+    const serviceFee = Number((baseAmount * getPlatformFeeRate()).toFixed(2));
     const totalAmount = Number((baseAmount + serviceFee).toFixed(2));
     const bookingId = `bk_${crypto.randomUUID().slice(0, 12)}`;
     const bookingRef = `PK-${crypto.randomInt(10000, 99999)}`;
@@ -719,6 +875,22 @@ app.post('/api/bookings', requireAuth, (req: AuthedRequest, res: Response) => {
       'booking',
       bookingId,
       `Created reservation ${bookingRef} at ${slot.location_name} (${slot.slot_code}) for ₹${totalAmount.toFixed(2)}.`,
+    );
+
+    createNotification(
+      String(slot.owner_id),
+      'New Slot Reservation',
+      `${user.name} reserved Bay ${slot.slot_code} at ${slot.location_name} (${vehiclePlate}) · Ref ${bookingRef} · ₹${baseAmount.toFixed(2)}`,
+      'booking_created',
+      bookingId,
+    );
+
+    createNotification(
+      user.id,
+      'Reservation Created',
+      `Bay ${slot.slot_code} at ${slot.location_name} is reserved (${bookingRef}). Complete payment to confirm entry pass.`,
+      'booking_created',
+      bookingId,
     );
 
     db.exec('COMMIT');
@@ -799,9 +971,10 @@ app.post('/api/bookings/:id/cancel', requireAuth, (req: AuthedRequest, res: Resp
 
   const row = db
     .prepare(
-      `SELECT b.*, l.owner_id
+      `SELECT b.*, l.owner_id, l.name AS location_name, s.slot_code
        FROM bookings b
        JOIN parking_locations l ON b.location_id = l.id
+       JOIN parking_slots s ON b.slot_id = s.id
        WHERE b.id = ?`,
     )
     .get(bookingId) as Record<string, unknown> | undefined;
@@ -843,6 +1016,23 @@ app.post('/api/bookings/:id/cancel', requireAuth, (req: AuthedRequest, res: Resp
     `Cancelled booking ${row.booking_ref}${nextPaymentStatus === 'refunded' ? ' with automatic refund' : ''}.`,
   );
 
+  createNotification(
+    String(row.owner_id),
+    'Booking Cancelled',
+    `Reservation ${row.booking_ref} for Bay ${row.slot_code} at ${row.location_name} (${row.vehicle_plate}) was cancelled${nextPaymentStatus === 'refunded' ? ' and refunded' : ''}.`,
+    'booking_cancelled',
+    bookingId,
+  );
+  if (String(row.customer_id) !== user.id) {
+    createNotification(
+      String(row.customer_id),
+      'Reservation Cancelled',
+      `Your booking ${row.booking_ref} at ${row.location_name} has been cancelled.`,
+      'booking_cancelled',
+      bookingId,
+    );
+  }
+
   const updated = db
     .prepare(
       `SELECT b.*, l.name AS location_name, l.address AS location_address, l.city AS location_city,
@@ -873,7 +1063,15 @@ app.post('/api/payments/process', requireAuth, (req: AuthedRequest, res: Respons
     return;
   }
 
-  const booking = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown> | undefined;
+  const booking = db
+    .prepare(
+      `SELECT b.*, l.owner_id, l.name AS location_name, s.slot_code
+       FROM bookings b
+       JOIN parking_locations l ON b.location_id = l.id
+       JOIN parking_slots s ON b.slot_id = s.id
+       WHERE b.id = ?`,
+    )
+    .get(bookingId) as Record<string, unknown> | undefined;
   if (!booking) {
     res.status(404).json({ error: 'Booking not found.' });
     return;
@@ -909,6 +1107,31 @@ app.post('/api/payments/process', requireAuth, (req: AuthedRequest, res: Respons
     `Demo payment (${paymentMethod}) ${simulateOutcome} for ${booking.booking_ref} (₹${Number(booking.total_amount).toFixed(2)}, ${txnId}).`,
   );
 
+  if (simulateOutcome === 'success') {
+    createNotification(
+      String(booking.owner_id),
+      'Booking Confirmed & Paid',
+      `Payment ${txnId} confirmed (₹${Number(booking.base_amount).toFixed(2)}) for ${booking.booking_ref} · Bay ${booking.slot_code} at ${booking.location_name} (${booking.vehicle_plate}).`,
+      'booking_confirmed',
+      bookingId,
+    );
+    createNotification(
+      String(booking.customer_id),
+      'Parking Pass Confirmed',
+      `Payment ${txnId} succeeded for ${booking.booking_ref} at ${booking.location_name} (Bay ${booking.slot_code}).`,
+      'booking_confirmed',
+      bookingId,
+    );
+  } else {
+    createNotification(
+      String(booking.customer_id),
+      simulateOutcome === 'pending' ? 'Payment Pending Authorization' : 'Payment Declined',
+      `Transaction ${txnId} for ${booking.booking_ref} is ${simulateOutcome}. Complete settlement in My Bookings.`,
+      'payment_update',
+      bookingId,
+    );
+  }
+
   const updated = db
     .prepare(
       `SELECT b.*, l.name AS location_name, l.address AS location_address, l.city AS location_city,
@@ -942,7 +1165,15 @@ app.post('/api/payments/:bookingId/verify', requireAuth, (req: AuthedRequest, re
     return;
   }
 
-  const booking = db.prepare('SELECT * FROM bookings WHERE id = ?').get(bookingId) as Record<string, unknown> | undefined;
+  const booking = db
+    .prepare(
+      `SELECT b.*, l.owner_id, l.name AS location_name, s.slot_code
+       FROM bookings b
+       JOIN parking_locations l ON b.location_id = l.id
+       JOIN parking_slots s ON b.slot_id = s.id
+       WHERE b.id = ?`,
+    )
+    .get(bookingId) as Record<string, unknown> | undefined;
   if (!booking) {
     res.status(404).json({ error: 'Booking not found.' });
     return;
@@ -973,6 +1204,31 @@ app.post('/api/payments/:bookingId/verify', requireAuth, (req: AuthedRequest, re
     `Pending payment for ${booking.booking_ref} settled as ${resolution}.`,
   );
 
+  if (resolution === 'success') {
+    createNotification(
+      String(booking.owner_id),
+      'Pending Payment Settled',
+      `Booking ${booking.booking_ref} for Bay ${booking.slot_code} at ${booking.location_name} is now confirmed & paid (₹${Number(booking.base_amount).toFixed(2)}).`,
+      'booking_confirmed',
+      bookingId,
+    );
+    createNotification(
+      String(booking.customer_id),
+      'Bank Settlement Confirmed',
+      `Your reservation ${booking.booking_ref} at ${booking.location_name} is confirmed.`,
+      'booking_confirmed',
+      bookingId,
+    );
+  } else {
+    createNotification(
+      String(booking.customer_id),
+      'Bank Settlement Failed',
+      `Bank settlement failed for ${booking.booking_ref}. Please retry payment in My Bookings.`,
+      'payment_update',
+      bookingId,
+    );
+  }
+
   const updated = db
     .prepare(
       `SELECT b.*, l.name AS location_name, l.address AS location_address, l.city AS location_city,
@@ -985,6 +1241,86 @@ app.post('/api/payments/:bookingId/verify', requireAuth, (req: AuthedRequest, re
     .get(bookingId);
 
   res.json({ booking: updated });
+});
+
+// ==================== NOTIFICATIONS & SAVED LOCATIONS ====================
+app.get('/api/notifications', requireAuth, (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const notifications = db
+    .prepare('SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 40')
+    .all(user.id) as Array<Record<string, unknown>>;
+  const unreadRow = db
+    .prepare('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0')
+    .get(user.id) as { count: number };
+
+  res.json({
+    notifications: notifications.map((n) => ({ ...n, is_read: Boolean(n.is_read) })),
+    unreadCount: unreadRow.count,
+  });
+});
+
+app.patch('/api/notifications/:id/read', requireAuth, (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const id = cleanString(req.params.id, 80);
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?').run(id, user.id);
+  const unreadRow = db
+    .prepare('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0')
+    .get(user.id) as { count: number };
+  res.json({ ok: true, unreadCount: unreadRow.count });
+});
+
+app.post('/api/notifications/read-all', requireAuth, (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  db.prepare('UPDATE notifications SET is_read = 1 WHERE user_id = ?').run(user.id);
+  res.json({ ok: true, unreadCount: 0 });
+});
+
+app.get('/api/saved-locations', requireAuth, (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const startIso = new Date().toISOString();
+  const endIso = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+
+  const rows = db
+    .prepare(
+      `SELECT l.*, u.name AS owner_name
+       FROM saved_locations sl
+       JOIN parking_locations l ON sl.location_id = l.id
+       JOIN users u ON l.owner_id = u.id
+       WHERE sl.user_id = ? AND l.is_active = 1 AND l.approval_status = 'approved'
+       ORDER BY sl.created_at DESC`,
+    )
+    .all(user.id) as Array<Record<string, unknown>>;
+
+  res.json({
+    locations: rows.map((r) => ({
+      ...buildLocationWithStats(r, startIso, endIso),
+      is_saved: true,
+    })),
+  });
+});
+
+app.post('/api/saved-locations/:locationId', requireAuth, (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const locationId = cleanString(req.params.locationId, 80);
+  const exists = db.prepare('SELECT id FROM parking_locations WHERE id = ?').get(locationId);
+  if (!exists) {
+    res.status(404).json({ error: 'Parking location not found.' });
+    return;
+  }
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO saved_locations (user_id, location_id, created_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(user_id, location_id) DO NOTHING`,
+  ).run(user.id, locationId, now);
+  res.status(201).json({ saved: true, locationId });
+});
+
+app.delete('/api/saved-locations/:locationId', requireAuth, (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const locationId = cleanString(req.params.locationId, 80);
+  db.prepare('DELETE FROM saved_locations WHERE user_id = ? AND location_id = ?').run(user.id, locationId);
+  res.json({ saved: false, locationId });
 });
 
 // ==================== PARKING OWNER MANAGEMENT ====================
@@ -1038,6 +1374,10 @@ app.get('/api/owner/dashboard', requireAuth, requireRole('owner', 'admin'), (req
     }
   }
 
+  const unreadNotificationsRow = db
+    .prepare('SELECT COUNT(*) AS count FROM notifications WHERE user_id = ? AND is_read = 0')
+    .get(user.id) as { count: number };
+
   res.json({
     stats: {
       totalLocations: enrichedLocations.length,
@@ -1047,6 +1387,7 @@ app.get('/api/owner/dashboard', requireAuth, requireRole('owner', 'admin'), (req
       activeBookings: activeBookingsCount,
       totalBookings: bookings.length,
       totalEarnings: Number(totalRevenue.toFixed(2)),
+      unreadNotifications: unreadNotificationsRow.count,
     },
     revenueSeries: Array.from(dailyMap.entries()).map(([date, amount]) => ({ date, amount })),
     locations: enrichedLocations,
@@ -1054,20 +1395,148 @@ app.get('/api/owner/dashboard', requireAuth, requireRole('owner', 'admin'), (req
   });
 });
 
+app.post('/api/owner/photos', requireAuth, requireRole('owner', 'admin'), (req: AuthedRequest, res: Response) => {
+  try {
+    const imageUrl = parseAndSaveImageDataUrl(req.body?.dataUrl);
+    res.status(201).json({ imageUrl });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to upload photo.' });
+  }
+});
+
+app.post('/api/owner/locations/:id/photo', requireAuth, requireRole('owner', 'admin'), (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const id = cleanString(req.params.id, 80);
+  const existing = db.prepare('SELECT * FROM parking_locations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Parking location not found.' });
+    return;
+  }
+  if (existing.owner_id !== user.id && user.role !== 'admin') {
+    res.status(403).json({ error: 'You do not own this parking location.' });
+    return;
+  }
+
+  try {
+    const currentUrls = parseImageUrls(existing);
+    const replaceUrl = cleanString(req.body?.replaceUrl, 200);
+    const replaceIndexRaw = req.body?.replaceIndex;
+    const replaceIndex =
+      typeof replaceIndexRaw === 'number' && Number.isInteger(replaceIndexRaw)
+        ? replaceIndexRaw
+        : replaceUrl
+          ? currentUrls.indexOf(replaceUrl)
+          : -1;
+
+    const isReplacing = replaceIndex >= 0 && replaceIndex < currentUrls.length;
+    if (!isReplacing && currentUrls.length >= 8) {
+      res.status(400).json({ error: 'Maximum 8 photos allowed per parking facility. Delete or replace an existing photo.' });
+      return;
+    }
+
+    const nextUrl = parseAndSaveImageDataUrl(req.body?.dataUrl);
+    const nextUrls = [...currentUrls];
+    if (isReplacing) {
+      deleteLocalUploadIfOwned(nextUrls[replaceIndex]);
+      nextUrls[replaceIndex] = nextUrl;
+    } else {
+      nextUrls.push(nextUrl);
+    }
+
+    const now = new Date().toISOString();
+    db.prepare('UPDATE parking_locations SET image_url = ?, image_urls = ?, updated_at = ? WHERE id = ?').run(
+      nextUrls[0] || '',
+      JSON.stringify(nextUrls),
+      now,
+      id,
+    );
+    logActivity(
+      user,
+      isReplacing ? 'LOCATION_PHOTO_REPLACED' : 'LOCATION_PHOTO_ADDED',
+      'location',
+      id,
+      `${isReplacing ? 'Replaced' : 'Added'} photo for "${existing.name}" (${nextUrls.length} total).`,
+    );
+    const updated = db.prepare('SELECT * FROM parking_locations WHERE id = ?').get(id) as Record<string, unknown>;
+    res.json({
+      imageUrl: nextUrl,
+      imageUrls: nextUrls,
+      location: buildLocationWithStats(updated, now, new Date(Date.now() + 7200000).toISOString()),
+    });
+  } catch (err) {
+    res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to upload facility photo.' });
+  }
+});
+
+app.delete('/api/owner/locations/:id/photo', requireAuth, requireRole('owner', 'admin'), (req: AuthedRequest, res: Response) => {
+  const user = req.user!;
+  const id = cleanString(req.params.id, 80);
+  const existing = db.prepare('SELECT * FROM parking_locations WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Parking location not found.' });
+    return;
+  }
+  if (existing.owner_id !== user.id && user.role !== 'admin') {
+    res.status(403).json({ error: 'You do not own this parking location.' });
+    return;
+  }
+
+  const targetUrl = cleanString(req.query?.imageUrl ?? req.body?.imageUrl, 200);
+  const currentUrls = parseImageUrls(existing);
+  let nextUrls: string[] = [];
+
+  if (targetUrl) {
+    if (!currentUrls.includes(targetUrl)) {
+      res.status(404).json({ error: 'Specified photo was not found on this facility.' });
+      return;
+    }
+    deleteLocalUploadIfOwned(targetUrl);
+    nextUrls = currentUrls.filter((u) => u !== targetUrl);
+  } else {
+    for (const url of currentUrls) {
+      deleteLocalUploadIfOwned(url);
+    }
+    nextUrls = [];
+  }
+
+  const now = new Date().toISOString();
+  db.prepare('UPDATE parking_locations SET image_url = ?, image_urls = ?, updated_at = ? WHERE id = ?').run(
+    nextUrls[0] || '',
+    JSON.stringify(nextUrls),
+    now,
+    id,
+  );
+  logActivity(user, 'LOCATION_PHOTO_DELETED', 'location', id, `Removed custom photo for "${existing.name}".`);
+  const updated = db.prepare('SELECT * FROM parking_locations WHERE id = ?').get(id) as Record<string, unknown>;
+  res.json({
+    imageUrls: nextUrls,
+    location: buildLocationWithStats(updated, now, new Date(Date.now() + 7200000).toISOString()),
+  });
+});
+
 app.post('/api/owner/locations', requireAuth, requireRole('owner', 'admin'), (req: AuthedRequest, res: Response) => {
   const user = req.user!;
   const name = cleanString(req.body?.name, 100);
   const address = cleanString(req.body?.address, 140);
-  const city = cleanString(req.body?.city, 60);
+  const rawCity = cleanString(req.body?.city, 60) || 'Nagpur, Maharashtra';
+  const city = rawCity.toLowerCase().includes('nagpur') ? rawCity : '';
   const description = cleanString(req.body?.description, 400);
   const latitude = Number(req.body?.latitude);
   const longitude = Number(req.body?.longitude);
   const pricePerHour = Number(req.body?.price_per_hour);
   const openHours = cleanString(req.body?.open_hours, 40) || '24/7';
-  const rawImg = cleanString(req.body?.image_url, 200);
-  const imageUrl = ALLOWED_IMAGE_PATHS.has(rawImg)
-    ? rawImg
-    : '/src/assets/images/real_guwahati_multilevel.jpg';
+  const rawVehicleTypes = cleanString(req.body?.vehicle_types, 24);
+  const vehicleTypes = ['2W & 4W', '4W Only', '2W Only'].includes(rawVehicleTypes) ? rawVehicleTypes : '2W & 4W';
+
+  // Never auto-assign fake stock photos to owner-created listings: empty list renders a clean placeholder
+  const rawImageUrls = Array.isArray(req.body?.image_urls) ? req.body.image_urls : [];
+  const rawSingleImg = cleanString(req.body?.image_url, 200);
+  const candidateUrls = [
+    ...rawImageUrls.filter((u: unknown): u is string => typeof u === 'string').map((u: string) => cleanString(u, 200)),
+    ...(rawSingleImg ? [rawSingleImg] : []),
+  ];
+  const validImageUrls = Array.from(new Set(candidateUrls.filter((u) => u && isValidImageReference(u)))).slice(0, 8);
+  const imageUrl = validImageUrls[0] || '';
 
   const amenitiesInput = Array.isArray(req.body?.amenities) ? req.body.amenities : [];
   const amenities = amenitiesInput
@@ -1076,8 +1545,12 @@ app.post('/api/owner/locations', requireAuth, requireRole('owner', 'admin'), (re
     .filter(Boolean)
     .slice(0, 8);
 
-  if (name.length < 3 || address.length < 3 || city.length < 2) {
-    res.status(400).json({ error: 'Name, address, and city are required.' });
+  if (name.length < 3 || address.length < 3) {
+    res.status(400).json({ error: 'Facility name and Nagpur address are required.' });
+    return;
+  }
+  if (!city) {
+    res.status(400).json({ error: 'ParkEase operates exclusively in Nagpur, Maharashtra. Please include Nagpur in the city field.' });
     return;
   }
   if (Number.isNaN(latitude) || latitude < -90 || latitude > 90 || Number.isNaN(longitude) || longitude < -180 || longitude > 180) {
@@ -1090,6 +1563,8 @@ app.post('/api/owner/locations', requireAuth, requireRole('owner', 'admin'), (re
   }
 
   const initialSlotCount = Math.min(Math.max(Number(req.body?.initial_slots) || 4, 1), 24);
+  const autoApprove = getSystemSetting('auto_approve_locations', '1') === '1';
+  const approvalStatus = autoApprove || user.role === 'admin' ? 'approved' : 'pending';
   const id = `loc_${crypto.randomUUID().slice(0, 10)}`;
   const now = new Date().toISOString();
 
@@ -1098,21 +1573,24 @@ app.post('/api/owner/locations', requireAuth, requireRole('owner', 'admin'), (re
     db.prepare(
       `INSERT INTO parking_locations (
         id, owner_id, name, address, city, description, latitude, longitude,
-        price_per_hour, image_url, amenities, open_hours, is_active, approval_status, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'approved', ?, ?)`,
+        price_per_hour, image_url, image_urls, amenities, open_hours, vehicle_types, is_active, approval_status, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
     ).run(
       id,
       user.id,
       name,
       address,
       city,
-      description || `${name} smart parking facility at ${address}, ${city}.`,
+      description || `${name} parking facility at ${address}, ${city}.`,
       latitude,
       longitude,
       Number(pricePerHour.toFixed(2)),
       imageUrl,
+      JSON.stringify(validImageUrls),
       JSON.stringify(amenities),
       openHours,
+      vehicleTypes,
+      approvalStatus,
       now,
       now,
     );
@@ -1165,19 +1643,27 @@ app.patch('/api/owner/locations/:id', requireAuth, requireRole('owner', 'admin')
   const pricePerHour =
     req.body?.price_per_hour !== undefined ? Number(req.body.price_per_hour) : Number(existing.price_per_hour);
   const openHours = req.body?.open_hours !== undefined ? cleanString(req.body.open_hours, 40) : String(existing.open_hours);
+  const vehicleTypes =
+    req.body?.vehicle_types !== undefined && ['2W & 4W', '4W Only', '2W Only'].includes(String(req.body.vehicle_types))
+      ? String(req.body.vehicle_types)
+      : String(existing.vehicle_types || '2W & 4W');
   const isActive = req.body?.is_active !== undefined ? (req.body.is_active ? 1 : 0) : Number(existing.is_active);
 
   if (name.length < 3 || Number.isNaN(pricePerHour) || pricePerHour < 1 || pricePerHour > 5000) {
     res.status(400).json({ error: 'Invalid location name or hourly price.' });
     return;
   }
+  if (!city.toLowerCase().includes('nagpur')) {
+    res.status(400).json({ error: 'ParkEase operates exclusively in Nagpur, Maharashtra.' });
+    return;
+  }
 
   const now = new Date().toISOString();
   db.prepare(
     `UPDATE parking_locations
-     SET name = ?, address = ?, city = ?, description = ?, price_per_hour = ?, open_hours = ?, is_active = ?, updated_at = ?
+     SET name = ?, address = ?, city = ?, description = ?, price_per_hour = ?, open_hours = ?, vehicle_types = ?, is_active = ?, updated_at = ?
      WHERE id = ?`,
-  ).run(name, address, city, description, Number(pricePerHour.toFixed(2)), openHours, isActive, now, id);
+  ).run(name, address, city, description, Number(pricePerHour.toFixed(2)), openHours, vehicleTypes, isActive, now, id);
 
   logActivity(user, 'LOCATION_UPDATED', 'location', id, `Updated "${name}" (active=${Boolean(isActive)}, ₹${pricePerHour}/hr).`);
 
@@ -1209,6 +1695,9 @@ app.delete('/api/owner/locations/:id', requireAuth, requireRole('owner', 'admin'
     return;
   }
 
+  for (const imgUrl of parseImageUrls(existing)) {
+    deleteLocalUploadIfOwned(imgUrl);
+  }
   db.prepare('DELETE FROM bookings WHERE location_id = ?').run(id);
   db.prepare('DELETE FROM parking_locations WHERE id = ?').run(id);
   logActivity(user, 'LOCATION_DELETED', 'location', id, `Deleted parking location "${existing.name}".`);
@@ -1401,6 +1890,14 @@ app.get('/api/admin/overview', requireAuth, requireRole('admin'), (_req: AuthedR
   const totalSlotsRow = db.prepare('SELECT COUNT(*) AS count FROM parking_slots').get() as { count: number };
   const activity = db.prepare('SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 25').all();
 
+  const statusCounts = {
+    confirmed: bookings.filter((b) => b.status === 'confirmed').length,
+    active: bookings.filter((b) => b.status === 'active').length,
+    pending_payment: bookings.filter((b) => b.status === 'pending_payment').length,
+    completed: bookings.filter((b) => b.status === 'completed').length,
+    cancelled: bookings.filter((b) => b.status === 'cancelled').length,
+  };
+
   res.json({
     stats: {
       customersCount: users.filter((u) => u.role === 'customer').length,
@@ -1412,8 +1909,12 @@ app.get('/api/admin/overview', requireAuth, requireRole('admin'), (_req: AuthedR
       grossRevenue: Number(totalRevenue.toFixed(2)),
       platformFees: Number(platformFees.toFixed(2)),
     },
+    statusCounts,
     revenueSeries: Array.from(dailyMap.entries()).map(([date, amount]) => ({ date, amount })),
-    locationRevenue: Array.from(revenueByLocationMap.entries()).map(([name, amount]) => ({ name, amount })),
+    locationRevenue: Array.from(revenueByLocationMap.entries())
+      .map(([name, amount]) => ({ name, amount }))
+      .sort((a, b) => b.amount - a.amount)
+      .slice(0, 8),
     recentActivity: activity,
   });
 });
@@ -1516,6 +2017,14 @@ app.patch('/api/admin/locations/:id', requireAuth, requireRole('admin'), (req: A
     `Updated facility "${existing.name}" (approval=${approvalStatus}, active=${Boolean(isActive)}).`,
   );
 
+  createNotification(
+    String(existing.owner_id),
+    'Facility Status Updated',
+    `Administrator set "${existing.name}" to ${approvalStatus} (${Boolean(isActive) ? 'Active' : 'Paused'}).`,
+    'facility_status',
+    '',
+  );
+
   const updated = db
     .prepare(
       `SELECT l.*, u.name AS owner_name, u.email AS owner_email
@@ -1589,8 +2098,80 @@ app.get('/api/admin/activity', requireAuth, requireRole('admin'), (_req: AuthedR
   res.json({ logs });
 });
 
+app.get('/api/admin/settings', requireAuth, requireRole('admin'), (_req: AuthedRequest, res: Response) => {
+  res.json({
+    settings: {
+      platform_fee_percent: Number(getSystemSetting('platform_fee_percent', '8')),
+      auto_approve_locations: getSystemSetting('auto_approve_locations', '1') === '1',
+      nagpur_service_notice: getSystemSetting(
+        'nagpur_service_notice',
+        'ParkEase Nagpur smart parking corridor · Sample facilities labeled clearly',
+      ),
+      city_restriction: 'Nagpur, Maharashtra, India',
+    },
+  });
+});
+
+app.patch('/api/admin/settings', requireAuth, requireRole('admin'), (req: AuthedRequest, res: Response) => {
+  const admin = req.user!;
+  const feePct = Number(req.body?.platform_fee_percent);
+  const autoApprove = req.body?.auto_approve_locations;
+  const notice = cleanString(req.body?.nagpur_service_notice, 200);
+
+  if (req.body?.platform_fee_percent !== undefined) {
+    if (Number.isNaN(feePct) || feePct < 0 || feePct > 30) {
+      res.status(400).json({ error: 'Platform fee must be between 0% and 30%.' });
+      return;
+    }
+    db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run(
+      'platform_fee_percent',
+      String(Number(feePct.toFixed(1))),
+    );
+  }
+  if (autoApprove !== undefined) {
+    db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run(
+      'auto_approve_locations',
+      autoApprove ? '1' : '0',
+    );
+  }
+  if (notice) {
+    db.prepare('INSERT OR REPLACE INTO system_settings (key, value) VALUES (?, ?)').run('nagpur_service_notice', notice);
+  }
+
+  logActivity(admin, 'ADMIN_SETTINGS_UPDATED', 'system', 'settings', 'Updated Nagpur platform governance settings.');
+  res.json({
+    settings: {
+      platform_fee_percent: Number(getSystemSetting('platform_fee_percent', '8')),
+      auto_approve_locations: getSystemSetting('auto_approve_locations', '1') === '1',
+      nagpur_service_notice: getSystemSetting(
+        'nagpur_service_notice',
+        'ParkEase Nagpur smart parking corridor · Sample facilities labeled clearly',
+      ),
+      city_restriction: 'Nagpur, Maharashtra, India',
+    },
+  });
+});
+
 app.use('/api', (_req: Request, res: Response) => {
   res.status(404).json({ error: 'API endpoint not found.' });
+});
+
+app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  if (err instanceof SyntaxError && 'body' in err) {
+    res.status(400).json({ error: 'Invalid JSON request body.' });
+    return;
+  }
+  const status = typeof (err as { status?: unknown })?.status === 'number' ? (err as { status: number }).status : 500;
+  if (status >= 400 && status < 500) {
+    res.status(status).json({ error: status === 413 ? 'Request payload too large.' : 'Invalid request.' });
+    return;
+  }
+  console.error('Unhandled API error:', req.method, req.originalUrl, err);
+  res.status(500).json({ error: 'Internal server error.' });
 });
 
 async function startServer() {

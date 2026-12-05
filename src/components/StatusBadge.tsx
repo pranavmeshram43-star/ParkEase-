@@ -7,7 +7,13 @@ interface StatusIndicatorProps {
 export function StatusIndicator({ status }: StatusIndicatorProps) {
   const normalized = status.toLowerCase();
 
-  if (normalized === 'confirmed' || normalized === 'success' || normalized === 'approved' || normalized === 'active' || normalized === 'available') {
+  if (
+    normalized === 'confirmed' ||
+    normalized === 'success' ||
+    normalized === 'approved' ||
+    normalized === 'active' ||
+    normalized === 'available'
+  ) {
     const labelMap: Record<string, string> = {
       confirmed: 'Confirmed',
       success: 'Paid',
@@ -16,8 +22,10 @@ export function StatusIndicator({ status }: StatusIndicatorProps) {
       available: 'Available',
     };
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 whitespace-nowrap">
-        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#093C2D] whitespace-nowrap">
+        <span className="w-4 h-4 rounded-full bg-[#0F5C45] text-[#FFFFFF] inline-flex items-center justify-center shrink-0">
+          <CheckCircle2 className="w-3 h-3" />
+        </span>
         <span>{labelMap[normalized] || status}</span>
       </span>
     );
@@ -25,8 +33,8 @@ export function StatusIndicator({ status }: StatusIndicatorProps) {
 
   if (normalized === 'completed') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-700 whitespace-nowrap">
-        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-slate-500" />
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F5C45] whitespace-nowrap">
+        <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-[#0F5C45]" />
         <span>Completed</span>
       </span>
     );
@@ -34,8 +42,10 @@ export function StatusIndicator({ status }: StatusIndicatorProps) {
 
   if (normalized === 'pending' || normalized === 'pending_payment') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap">
-        <Clock className="w-3.5 h-3.5 shrink-0" />
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#093C2D] whitespace-nowrap">
+        <span className="w-4 h-4 rounded-full bg-[#F28C28] text-[#093C2D] inline-flex items-center justify-center shrink-0">
+          <Clock className="w-2.5 h-2.5" />
+        </span>
         <span>{normalized === 'pending_payment' ? 'Awaiting Payment' : 'Pending'}</span>
       </span>
     );
@@ -43,8 +53,8 @@ export function StatusIndicator({ status }: StatusIndicatorProps) {
 
   if (normalized === 'maintenance') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-700 whitespace-nowrap">
-        <Wrench className="w-3.5 h-3.5 shrink-0" />
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#093C2D] whitespace-nowrap">
+        <Wrench className="w-3.5 h-3.5 shrink-0 text-[#F28C28]" />
         <span>Maintenance</span>
       </span>
     );
@@ -52,8 +62,8 @@ export function StatusIndicator({ status }: StatusIndicatorProps) {
 
   if (normalized === 'refunded') {
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 whitespace-nowrap">
-        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5C45] whitespace-nowrap">
+        <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-[#F28C28]" />
         <span>Refunded</span>
       </span>
     );
@@ -67,16 +77,18 @@ export function StatusIndicator({ status }: StatusIndicatorProps) {
       disabled: 'Disabled',
     };
     return (
-      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-700 whitespace-nowrap">
-        {normalized === 'suspended' || normalized === 'disabled' ? (
-          <Ban className="w-3.5 h-3.5 shrink-0" />
-        ) : (
-          <XCircle className="w-3.5 h-3.5 shrink-0" />
-        )}
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#093C2D]/75 whitespace-nowrap">
+        <span className="w-4 h-4 rounded-full bg-[#093C2D] text-[#F28C28] inline-flex items-center justify-center shrink-0">
+          {normalized === 'suspended' || normalized === 'disabled' ? (
+            <Ban className="w-2.5 h-2.5" />
+          ) : (
+            <XCircle className="w-2.5 h-2.5" />
+          )}
+        </span>
         <span>{labelMap[normalized] || status}</span>
       </span>
     );
   }
 
-  return <span className="text-xs font-medium text-slate-600">{status}</span>;
+  return <span className="text-xs font-medium text-[#093C2D]/75">{status}</span>;
 }

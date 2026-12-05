@@ -1,39 +1,114 @@
 import { useCallback, useEffect, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import {
   MapPin,
   CalendarClock,
-  UserCircle,
   LayoutDashboard,
   Building2,
   ClipboardList,
   Users,
   ShieldCheck,
-  Activity,
+  BarChart3,
+  Settings,
   LogOut,
   Menu,
   X,
   ParkingSquare,
+  Bell,
+  UserCircle,
+  Grid2x2,
 } from 'lucide-react';
 import { apiFetch, setAuthToken } from './lib/api';
 import { AuthModal } from './components/AuthModal';
 import { BookingModal } from './components/BookingModal';
-import { ExploreParkingView, CustomerBookingsView, CustomerProfileView } from './components/CustomerViews';
-import { OwnerViews } from './components/OwnerViews';
+import { NotificationBell } from './components/NotificationBell';
+import { ExploreParkingView, CustomerBookingsView } from './components/CustomerViews';
+import { OwnerViews, type OwnerSection } from './components/OwnerViews';
 import { AdminViews } from './components/AdminViews';
-import type { Booking, ParkingLocation, User } from './types';
+import type { AppNotification, Booking, ParkingLocation, User } from './types';
 
 type NavSection =
   | 'explore'
-  | 'bookings'
-  | 'profile'
-  | 'owner-dashboard'
-  | 'owner-locations'
-  | 'owner-bookings'
+  | 'customer-dashboard'
+  | 'customer-bookings'
+  | 'customer-profile'
+  | 'customer-notifications'
+  | OwnerSection
   | 'admin-overview'
   | 'admin-users'
   | 'admin-locations'
   | 'admin-bookings'
-  | 'admin-activity';
+  | 'admin-analytics'
+  | 'admin-settings';
+
+const ROUTE_PATHS: Record<NavSection, string> = {
+  explore: '/explore',
+  'customer-dashboard': '/customer/dashboard',
+  'customer-bookings': '/customer/bookings',
+  'customer-profile': '/customer/profile',
+  'customer-notifications': '/customer/notifications',
+  'owner-dashboard': '/owner/dashboard',
+  'owner-locations': '/owner/facilities',
+  'owner-slots': '/owner/slots',
+  'owner-bookings': '/owner/bookings',
+  'owner-notifications': '/owner/notifications',
+  'owner-profile': '/owner/profile',
+  'admin-overview': '/admin/dashboard',
+  'admin-users': '/admin/users',
+  'admin-locations': '/admin/approvals',
+  'admin-bookings': '/admin/bookings',
+  'admin-analytics': '/admin/analytics',
+  'admin-settings': '/admin/settings',
+};
+
+function pathToSection(pathname: string): NavSection | 'admin-portal-entry' {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  if (normalized === '/' || normalized === '/explore') return 'explore';
+  if (normalized === '/admin') return 'admin-portal-entry';
+  const entry = Object.entries(ROUTE_PATHS).find(([, path]) => path === normalized);
+  return entry ? (entry[0] as NavSection) : 'explore';
+}
+
+function defaultSectionForUser(u: User | null): NavSection {
+  if (!u) return 'explore';
+  if (u.role === 'owner') return 'owner-dashboard';
+  if (u.role === 'admin') return 'admin-overview';
+  return 'customer-dashboard';
+}
+
+function isSectionAllowedForUser(section: NavSection, u: User | null): boolean {
+  if (!u) return section === 'explore';
+  if (u.role === 'customer') {
+    return (
+      section === 'explore' ||
+      section === 'customer-dashboard' ||
+      section === 'customer-bookings' ||
+      section === 'customer-profile' ||
+      section === 'customer-notifications'
+    );
+  }
+  if (u.role === 'owner') {
+    return (
+      section === 'owner-dashboard' ||
+      section === 'owner-locations' ||
+      section === 'owner-slots' ||
+      section === 'owner-bookings' ||
+      section === 'owner-notifications' ||
+      section === 'owner-profile'
+    );
+  }
+  if (u.role === 'admin') {
+    return (
+      section === 'admin-overview' ||
+      section === 'admin-users' ||
+      section === 'admin-locations' ||
+      section === 'admin-bookings' ||
+      section === 'admin-analytics' ||
+      section === 'admin-settings'
+    );
+  }
+  return false;
+}
 
 function defaultWindow() {
   const start = new Date(Date.now() + 20 * 60 * 1000);
@@ -45,12 +120,16 @@ function defaultWindow() {
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [activeSection, setActiveSection] = useState<NavSection>('explore');
+  const [customerInitialTab, setCustomerInitialTab] = useState<
+    'all' | 'upcoming' | 'history' | 'saved' | 'payments' | 'profile' | 'notifications'
+  >('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'admin'>('login');
+  const [authInitialRole, setAuthInitialRole] = useState<'customer' | 'owner'>('customer');
 
-  // Explore state
+  // Explore state (Nagpur only)
   const initialWin = defaultWindow();
   const [startTime, setStartTime] = useState(initialWin.startIso);
   const [endTime, setEndTime] = useState(initialWin.endIso);
@@ -59,16 +138,92 @@ export default function App() {
   const [fallbackNearby, setFallbackNearby] = useState(false);
   const [slotType, setSlotType] = useState('all');
   const [cityFilter, setCityFilter] = useState('all');
+  const [vehicleTypeFilter, setVehicleTypeFilter] = useState('all');
   const [locations, setLocations] = useState<ParkingLocation[]>([]);
   const [locationsLoading, setLocationsLoading] = useState(true);
 
-  // Customer bookings state
+  // Customer bookings, saved locations & notifications state
   const [customerBookings, setCustomerBookings] = useState<Booking[]>([]);
   const [bookingsLoading, setBookingsLoading] = useState(false);
+  const [savedLocations, setSavedLocations] = useState<ParkingLocation[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadNotifications, setUnreadNotifications] = useState(0);
 
   // Booking / Payment modal state
   const [bookingTargetLoc, setBookingTargetLoc] = useState<ParkingLocation | null>(null);
   const [resumingBooking, setResumingBooking] = useState<Booking | null>(null);
+
+  const navigate = useCallback(
+    (
+      section: NavSection,
+      custTab?: 'all' | 'upcoming' | 'history' | 'saved' | 'payments' | 'profile' | 'notifications',
+      replace = false,
+      overrideUser?: User | null,
+    ) => {
+      const effectiveUser = overrideUser !== undefined ? overrideUser : user;
+      const safeSection = isSectionAllowedForUser(section, effectiveUser)
+        ? section
+        : defaultSectionForUser(effectiveUser);
+
+      if (custTab) setCustomerInitialTab(custTab);
+      else if (safeSection === 'customer-dashboard') setCustomerInitialTab('all');
+      else if (safeSection === 'customer-bookings') setCustomerInitialTab('upcoming');
+      else if (safeSection === 'customer-profile') setCustomerInitialTab('profile');
+      else if (safeSection === 'customer-notifications') setCustomerInitialTab('notifications');
+
+      setActiveSection(safeSection);
+      setMobileMenuOpen(false);
+
+      const targetPath = safeSection === 'explore' ? '/' : ROUTE_PATHS[safeSection];
+      if (window.location.pathname !== targetPath) {
+        if (replace) {
+          window.history.replaceState({ section: safeSection }, '', targetPath);
+        } else {
+          window.history.pushState({ section: safeSection }, '', targetPath);
+        }
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [user],
+  );
+
+  // Enforce strict URL & Back-button route guard
+  useEffect(() => {
+    const syncFromLocation = () => {
+      const parsed = pathToSection(window.location.pathname);
+      if (parsed === 'admin-portal-entry') {
+        if (user?.role === 'admin') {
+          navigate('admin-overview', undefined, true);
+        } else if (!user) {
+          setAuthModalMode('admin');
+          setAuthModalOpen(true);
+          window.history.replaceState({}, '', '/');
+          setActiveSection('explore');
+        } else {
+          navigate(defaultSectionForUser(user), undefined, true);
+        }
+        return;
+      }
+
+      if (!isSectionAllowedForUser(parsed, user)) {
+        const safe = defaultSectionForUser(user);
+        const safePath = safe === 'explore' ? '/' : ROUTE_PATHS[safe];
+        window.history.replaceState({ section: safe }, '', safePath);
+        setActiveSection(safe);
+        return;
+      }
+
+      if (parsed === 'customer-dashboard') setCustomerInitialTab('all');
+      else if (parsed === 'customer-bookings') setCustomerInitialTab('upcoming');
+      else if (parsed === 'customer-profile') setCustomerInitialTab('profile');
+      else if (parsed === 'customer-notifications') setCustomerInitialTab('notifications');
+      setActiveSection(parsed);
+    };
+
+    syncFromLocation();
+    window.addEventListener('popstate', syncFromLocation);
+    return () => window.removeEventListener('popstate', syncFromLocation);
+  }, [user, navigate]);
 
   const loadLocations = useCallback(async () => {
     setLocationsLoading(true);
@@ -80,37 +235,67 @@ export default function App() {
       if (searchQuery.trim()) params.set('q', searchQuery.trim());
       if (slotType !== 'all') params.set('slotType', slotType);
       if (cityFilter !== 'all') params.set('city', cityFilter);
+      if (vehicleTypeFilter !== 'all') params.set('vehicleType', vehicleTypeFilter);
       if (nearCoords) {
         params.set('nearLat', String(nearCoords.lat));
         params.set('nearLng', String(nearCoords.lng));
       }
 
-      const res = await apiFetch<{ locations: ParkingLocation[]; fallbackNearby?: boolean }>(
+      const res = await apiFetch<{ locations?: ParkingLocation[]; fallbackNearby?: boolean }>(
         `/api/locations?${params.toString()}`,
       );
-      setLocations(res.locations);
-      setFallbackNearby(Boolean(res.fallbackNearby));
+      setLocations(Array.isArray(res?.locations) ? res.locations : []);
+      setFallbackNearby(Boolean(res?.fallbackNearby));
     } catch {
       setLocations([]);
       setFallbackNearby(false);
     } finally {
       setLocationsLoading(false);
     }
-  }, [startTime, endTime, searchQuery, slotType, cityFilter, nearCoords]);
+  }, [startTime, endTime, searchQuery, slotType, cityFilter, vehicleTypeFilter, nearCoords]);
 
   const loadCustomerBookings = useCallback(async () => {
-    if (!user) {
+    if (!user || user.role !== 'customer') {
       setCustomerBookings([]);
       return;
     }
     setBookingsLoading(true);
     try {
-      const res = await apiFetch<{ bookings: Booking[] }>('/api/bookings');
-      setCustomerBookings(res.bookings);
+      const res = await apiFetch<{ bookings?: Booking[] }>('/api/bookings');
+      setCustomerBookings(Array.isArray(res?.bookings) ? res.bookings : []);
     } catch {
       setCustomerBookings([]);
     } finally {
       setBookingsLoading(false);
+    }
+  }, [user]);
+
+  const loadSavedLocations = useCallback(async () => {
+    if (!user || user.role !== 'customer') {
+      setSavedLocations([]);
+      return;
+    }
+    try {
+      const res = await apiFetch<{ locations?: ParkingLocation[] }>('/api/saved-locations');
+      setSavedLocations(Array.isArray(res?.locations) ? res.locations : []);
+    } catch {
+      setSavedLocations([]);
+    }
+  }, [user]);
+
+  const loadNotifications = useCallback(async () => {
+    if (!user) {
+      setNotifications([]);
+      setUnreadNotifications(0);
+      return;
+    }
+    try {
+      const res = await apiFetch<{ notifications?: AppNotification[]; unreadCount?: number }>('/api/notifications');
+      setNotifications(Array.isArray(res?.notifications) ? res.notifications : []);
+      setUnreadNotifications(Number(res?.unreadCount || 0));
+    } catch {
+      setNotifications([]);
+      setUnreadNotifications(0);
     }
   }, [user]);
 
@@ -120,18 +305,24 @@ export default function App() {
 
   useEffect(() => {
     loadCustomerBookings();
-  }, [loadCustomerBookings]);
+    loadSavedLocations();
+    loadNotifications();
+  }, [loadCustomerBookings, loadSavedLocations, loadNotifications]);
 
   function handleAuthenticated(token: string, authedUser: User) {
     setAuthToken(token);
     setUser(authedUser);
     setAuthModalOpen(false);
     if (authedUser.role === 'owner') {
-      setActiveSection('owner-dashboard');
+      setBookingTargetLoc(null);
+      setResumingBooking(null);
+      navigate('owner-dashboard', undefined, true, authedUser);
     } else if (authedUser.role === 'admin') {
-      setActiveSection('admin-overview');
-    } else if (bookingTargetLoc) {
-      setActiveSection('explore');
+      setBookingTargetLoc(null);
+      setResumingBooking(null);
+      navigate('admin-overview', undefined, true, authedUser);
+    } else {
+      navigate('customer-dashboard', 'all', true, authedUser);
     }
   }
 
@@ -139,29 +330,54 @@ export default function App() {
     setAuthToken(null);
     setUser(null);
     setCustomerBookings([]);
-    setActiveSection('explore');
+    setSavedLocations([]);
+    setNotifications([]);
+    setUnreadNotifications(0);
+    setBookingTargetLoc(null);
+    setResumingBooking(null);
     setMobileMenuOpen(false);
+    setActiveSection('explore');
+    window.history.replaceState({}, '', '/');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
   }
 
-  function navigate(section: NavSection) {
-    setActiveSection(section);
-    setMobileMenuOpen(false);
+  async function handleToggleSave(locationId: string) {
+    if (!user) {
+      setAuthInitialRole('customer');
+      setAuthModalMode('login');
+      setAuthModalOpen(true);
+      return;
+    }
+    if (user.role !== 'customer') return;
+    const isSaved = savedLocations.some((l) => l.id === locationId);
+    try {
+      if (isSaved) {
+        await apiFetch(`/api/saved-locations/${locationId}`, { method: 'DELETE' });
+      } else {
+        await apiFetch(`/api/saved-locations/${locationId}`, { method: 'POST' });
+      }
+      await Promise.all([loadSavedLocations(), loadLocations()]);
+    } catch {
+      // ignore toggle failure
+    }
   }
 
   function handleResumeBookingPayment(booking: Booking) {
     const matchedLoc = locations.find((l) => l.id === booking.location_id) || {
       id: booking.location_id,
       owner_id: '',
-      name: booking.location_name || 'Parking Facility',
+      name: booking.location_name || 'Nagpur Parking Facility',
       address: booking.location_address || '',
-      city: booking.location_city || '',
+      city: booking.location_city || 'Nagpur, Maharashtra',
       description: '',
       latitude: 21.1458,
       longitude: 79.0802,
       price_per_hour: booking.base_amount / Math.max(booking.hours, 1),
-      image_url: '/src/assets/images/real_guwahati_multilevel.jpg',
+      image_url: '',
+      image_urls: [],
       amenities: [],
       open_hours: '24/7',
+      vehicle_types: '2W & 4W',
       is_active: true,
       approval_status: 'approved',
       total_slots: 0,
@@ -173,311 +389,426 @@ export default function App() {
     setBookingTargetLoc(matchedLoc);
   }
 
-  const sectionLabels: Record<NavSection, string> = {
-    explore: 'Explore Parking',
-    bookings: 'My Bookings',
-    profile: 'Account Profile',
-    'owner-dashboard': 'Owner Overview',
-    'owner-locations': 'Facilities & Slots',
-    'owner-bookings': 'Incoming Bookings',
-    'admin-overview': 'Admin Overview',
-    'admin-users': 'Customers & Owners',
-    'admin-locations': 'All Facilities',
-    'admin-bookings': 'All Bookings',
-    'admin-activity': 'System Activity',
-  };
+  const savedIds = new Set(savedLocations.map((l) => l.id));
+  const isCustomerSection =
+    activeSection === 'customer-dashboard' ||
+    activeSection === 'customer-bookings' ||
+    activeSection === 'customer-profile' ||
+    activeSection === 'customer-notifications';
+  const isOwnerSection =
+    activeSection === 'owner-dashboard' ||
+    activeSection === 'owner-locations' ||
+    activeSection === 'owner-slots' ||
+    activeSection === 'owner-bookings' ||
+    activeSection === 'owner-notifications' ||
+    activeSection === 'owner-profile';
+  const isAdminSection =
+    activeSection === 'admin-overview' ||
+    activeSection === 'admin-users' ||
+    activeSection === 'admin-locations' ||
+    activeSection === 'admin-bookings' ||
+    activeSection === 'admin-analytics' ||
+    activeSection === 'admin-settings';
 
-  const sidebarContent = (
-    <div className="flex flex-col h-full bg-white border-r border-slate-200 w-64">
-      <div className="h-16 px-5 border-b border-slate-200 flex items-center gap-2.5 shrink-0">
-        <div className="w-8 h-8 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-          <ParkingSquare className="w-4 h-4" />
-        </div>
-        <span className="font-display text-base font-bold tracking-tight text-slate-900 whitespace-nowrap">
-          ParkEase
-        </span>
-      </div>
-
-      <nav className="flex-1 p-3 space-y-5 overflow-y-auto">
-        <div>
-          <div className="px-3 mb-1.5 text-[11px] font-medium text-slate-400">Driver Workspace</div>
-          <div className="space-y-0.5">
-            <button
-              type="button"
-              onClick={() => navigate('explore')}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                activeSection === 'explore'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              <MapPin className="w-4 h-4 shrink-0" />
-              <span className="whitespace-nowrap">Explore Parking</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (!user) {
-                  setAuthModalMode('login');
-                  setAuthModalOpen(true);
-                  return;
-                }
-                navigate('bookings');
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                activeSection === 'bookings'
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-              }`}
-            >
-              <CalendarClock className="w-4 h-4 shrink-0" />
-              <span className="whitespace-nowrap">My Bookings</span>
-            </button>
-
-            {user && (
-              <button
-                type="button"
-                onClick={() => navigate('profile')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                  activeSection === 'profile'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <UserCircle className="w-4 h-4 shrink-0" />
-                <span className="whitespace-nowrap">Profile & Vehicle</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {(user?.role === 'owner' || user?.role === 'admin') && (
-          <div>
-            <div className="px-3 mb-1.5 text-[11px] font-medium text-slate-400">Parking Owner</div>
-            <div className="space-y-0.5">
-              <button
-                type="button"
-                onClick={() => navigate('owner-dashboard')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                  activeSection === 'owner-dashboard'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <LayoutDashboard className="w-4 h-4 shrink-0" />
-                <span className="whitespace-nowrap">Owner Dashboard</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('owner-locations')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                  activeSection === 'owner-locations'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <Building2 className="w-4 h-4 shrink-0" />
-                <span className="whitespace-nowrap">Facilities & Slots</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('owner-bookings')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                  activeSection === 'owner-bookings'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <ClipboardList className="w-4 h-4 shrink-0" />
-                <span className="whitespace-nowrap">Incoming Bookings</span>
-              </button>
-            </div>
-          </div>
-        )}
-
-        {user?.role === 'admin' && (
-          <div>
-            <div className="px-3 mb-1.5 text-[11px] font-medium text-slate-400">Administration</div>
-            <div className="space-y-0.5">
-              <button
-                type="button"
-                onClick={() => navigate('admin-overview')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                  activeSection === 'admin-overview'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                <span className="whitespace-nowrap">Admin Overview</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('admin-users')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                  activeSection === 'admin-users'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <Users className="w-4 h-4 shrink-0" />
-                <span className="whitespace-nowrap">Customers & Owners</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('admin-locations')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                  activeSection === 'admin-locations'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <Building2 className="w-4 h-4 shrink-0" />
-                <span className="whitespace-nowrap">Manage Locations</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('admin-bookings')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                  activeSection === 'admin-bookings'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <ClipboardList className="w-4 h-4 shrink-0" />
-                <span className="whitespace-nowrap">All Bookings</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => navigate('admin-activity')}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-md text-xs font-medium transition-colors ${
-                  activeSection === 'admin-activity'
-                    ? 'bg-slate-900 text-white'
-                    : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
-                }`}
-              >
-                <Activity className="w-4 h-4 shrink-0" />
-                <span className="whitespace-nowrap">System Activity</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </nav>
-
-      <div className="p-3 border-t border-slate-200 space-y-2 shrink-0">
-        {user ? (
-          <div className="px-2 py-1.5">
-            <div className="text-xs font-semibold text-slate-900 truncate">{user.name}</div>
-            <div className="text-[11px] text-slate-500 truncate">
-              {user.role === 'owner' ? 'Parking Owner' : user.role === 'admin' ? 'Administrator' : 'Customer'} ·{' '}
-              {user.email}
-            </div>
-            <button
-              type="button"
-              onClick={handleSignOut}
-              className="mt-2.5 w-full inline-flex items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>Sign Out</span>
-            </button>
-          </div>
-        ) : (
-          <div className="space-y-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setAuthModalMode('register');
-                setAuthModalOpen(true);
-                setMobileMenuOpen(false);
-              }}
-              className="w-full rounded-md bg-blue-600 px-3 py-2 text-xs font-medium text-white hover:bg-blue-700 transition-colors"
-            >
-              Create Account
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setAuthModalMode('admin');
-                setAuthModalOpen(true);
-                setMobileMenuOpen(false);
-              }}
-              className="w-full rounded-md border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 transition-colors"
-            >
-              Admin Portal
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
-  );
+  const navLinkCls = (isActive: boolean) =>
+    `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+      isActive
+        ? 'bg-[#F28C28] text-[#093C2D]'
+        : 'text-[#FFFFFF]/90 hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/12'
+    }`;
 
   return (
-    <div className="min-h-screen flex bg-slate-50 text-slate-900">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block shrink-0 sticky top-0 h-screen">{sidebarContent}</aside>
-
-      {/* Mobile Drawer */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
-          <div className="fixed inset-0 bg-slate-900/40" onClick={() => setMobileMenuOpen(false)} />
-          <div className="relative z-50 h-full">{sidebarContent}</div>
-          <button
-            type="button"
-            aria-label="Close navigation"
-            onClick={() => setMobileMenuOpen(false)}
-            className="relative z-50 m-3 p-2 h-9 w-9 rounded-md bg-white text-slate-900 shadow-md flex items-center justify-center"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* Main Content Shell */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-16 bg-white border-b border-slate-200 px-4 sm:px-6 flex items-center justify-between gap-8 sticky top-0 z-20">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open navigation"
-              className="lg:hidden p-2 rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50"
-            >
-              <Menu className="w-4 h-4" />
-            </button>
-            <div className="flex items-center gap-2 text-sm truncate">
-              <span className="font-semibold text-slate-900">ParkEase</span>
-              <span className="text-slate-300">/</span>
-              <span className="text-slate-600 truncate">{sectionLabels[activeSection]}</span>
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen flex flex-col bg-[#FFFFFF] text-[#093C2D]">
+        {/* Emerald Navigation Bar */}
+        <header className="sticky top-0 z-30 bg-[#0F5C45] text-[#FFFFFF] border-b border-[#FFFFFF]/15 shadow-sm">
+          <div className="max-w-[1360px] mx-auto h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
+            {/* Brand Logo */}
+            <div className="flex items-center gap-3 shrink-0">
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Open navigation"
+                className="lg:hidden p-2 rounded-lg border border-[#FFFFFF]/25 text-[#FFFFFF] hover:bg-[#FFFFFF]/10 cursor-pointer"
+              >
+                <Menu className="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate(defaultSectionForUser(user))}
+                className="flex items-center gap-2.5 cursor-pointer"
+              >
+                <div className="w-8 h-8 rounded-lg bg-[#F28C28] text-[#093C2D] flex items-center justify-center shrink-0">
+                  <ParkingSquare className="w-4 h-4" />
+                </div>
+                <span className="font-display text-xl font-bold tracking-tight text-[#FFFFFF] whitespace-nowrap">
+                  ParkEase
+                </span>
+              </button>
             </div>
-          </div>
 
-          <div className="flex items-center gap-3 shrink-0">
-            {user ? (
-              <button
-                type="button"
-                onClick={() => navigate('profile')}
-                className="rounded-md border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100 transition-colors whitespace-nowrap shrink-0"
-              >
-                {user.name} · {user.role === 'owner' ? 'Owner' : user.role === 'admin' ? 'Admin' : 'Customer'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setAuthModalMode('login');
-                  setAuthModalOpen(true);
-                }}
-                className="rounded-md bg-slate-900 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0"
-              >
-                Sign In
-              </button>
+            {/* Center Role-Strict Links */}
+            {!user && (
+              <nav className="hidden lg:flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => navigate('explore')}
+                  className={navLinkCls(activeSection === 'explore')}
+                >
+                  Explore Parking
+                </button>
+              </nav>
             )}
+
+            {user?.role === 'customer' && (
+              <nav className="hidden lg:flex items-center gap-1.5 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => navigate('explore')}
+                  className={navLinkCls(activeSection === 'explore')}
+                >
+                  Explore Parking
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('customer-dashboard', 'all')}
+                  className={navLinkCls(activeSection === 'customer-dashboard')}
+                >
+                  Customer Dashboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('customer-bookings', 'upcoming')}
+                  className={navLinkCls(activeSection === 'customer-bookings')}
+                >
+                  My Bookings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('customer-profile', 'profile')}
+                  className={navLinkCls(activeSection === 'customer-profile')}
+                >
+                  Profile
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('customer-notifications', 'notifications')}
+                  className={navLinkCls(activeSection === 'customer-notifications')}
+                >
+                  Notifications{unreadNotifications > 0 ? ` (${unreadNotifications})` : ''}
+                </button>
+              </nav>
+            )}
+
+            {user?.role === 'owner' && (
+              <nav className="hidden lg:flex items-center gap-1.5 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => navigate('owner-dashboard')}
+                  className={navLinkCls(activeSection === 'owner-dashboard')}
+                >
+                  Owner Dashboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('owner-locations')}
+                  className={navLinkCls(activeSection === 'owner-locations')}
+                >
+                  My Parking Facilities
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('owner-slots')}
+                  className={navLinkCls(activeSection === 'owner-slots')}
+                >
+                  Manage Slots
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('owner-bookings')}
+                  className={navLinkCls(activeSection === 'owner-bookings')}
+                >
+                  Bookings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('owner-notifications')}
+                  className={navLinkCls(activeSection === 'owner-notifications')}
+                >
+                  Notifications{unreadNotifications > 0 ? ` (${unreadNotifications})` : ''}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('owner-profile')}
+                  className={navLinkCls(activeSection === 'owner-profile')}
+                >
+                  Profile
+                </button>
+              </nav>
+            )}
+
+            {user?.role === 'admin' && (
+              <nav className="hidden lg:flex items-center gap-1.5 overflow-x-auto">
+                <button
+                  type="button"
+                  onClick={() => navigate('admin-overview')}
+                  className={navLinkCls(activeSection === 'admin-overview')}
+                >
+                  Admin Dashboard
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('admin-users')}
+                  className={navLinkCls(activeSection === 'admin-users')}
+                >
+                  User Management
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('admin-locations')}
+                  className={navLinkCls(activeSection === 'admin-locations')}
+                >
+                  Parking Approval
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('admin-bookings')}
+                  className={navLinkCls(activeSection === 'admin-bookings')}
+                >
+                  All Bookings
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('admin-analytics')}
+                  className={navLinkCls(activeSection === 'admin-analytics')}
+                >
+                  Analytics
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigate('admin-settings')}
+                  className={navLinkCls(activeSection === 'admin-settings')}
+                >
+                  System Settings
+                </button>
+              </nav>
+            )}
+
+            {/* Right Zone */}
+            <div className="flex items-center gap-2.5 shrink-0">
+              {!user ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthInitialRole('customer');
+                      setAuthModalMode('login');
+                      setAuthModalOpen(true);
+                    }}
+                    className="rounded-xl border border-[#FFFFFF]/35 px-3.5 py-2 text-xs font-semibold text-[#FFFFFF] hover:border-[#F28C28] hover:text-[#F28C28] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthInitialRole('customer');
+                      setAuthModalMode('register');
+                      setAuthModalOpen(true);
+                    }}
+                    className="rounded-xl tangerine-cta px-4 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Create Account
+                  </button>
+                </>
+              ) : (
+                <>
+                  {(user.role === 'customer' || user.role === 'owner') && (
+                    <NotificationBell
+                      unreadCount={unreadNotifications}
+                      notifications={notifications}
+                      onRefresh={loadNotifications}
+                      onOpenAllTab={() => {
+                        if (user.role === 'owner') {
+                          navigate('owner-notifications');
+                        } else {
+                          navigate('customer-notifications', 'notifications');
+                        }
+                      }}
+                    />
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#FFFFFF]/30 px-3 py-2 text-xs font-semibold text-[#FFFFFF] hover:bg-[#F28C28] hover:text-[#093C2D] hover:border-[#F28C28] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span>Logout</span>
+                  </button>
+                </>
+              )}
+            </div>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1320px] w-full mx-auto">
-          {activeSection === 'explore' && (
+        {/* Role-Strict Mobile Drawer */}
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <div className="fixed inset-0 bg-[#093C2D]/75 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
+            <div className="relative z-50 w-72 h-full bg-[#093C2D] text-[#FFFFFF] border-r border-[#FFFFFF]/15 p-4 flex flex-col justify-between">
+              <div className="space-y-5">
+                <div className="flex items-center justify-between pb-3 border-b border-[#FFFFFF]/15">
+                  <span className="font-display text-base font-bold text-[#FFFFFF]">ParkEase Nagpur</span>
+                  <button
+                    type="button"
+                    aria-label="Close navigation"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="p-1.5 rounded-lg text-[#FFFFFF]/75 hover:text-[#FFFFFF] cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {!user && (
+                  <div className="space-y-1.5">
+                    <button
+                      type="button"
+                      onClick={() => navigate('explore')}
+                      className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold text-[#FFFFFF] hover:bg-[#FFFFFF]/10"
+                    >
+                      <MapPin className="w-4 h-4 text-[#F28C28]" />
+                      <span>Explore Parking</span>
+                    </button>
+                  </div>
+                )}
+
+                {user?.role === 'customer' && (
+                  <div className="space-y-1">
+                    {[
+                      { id: 'explore' as NavSection, label: 'Explore Parking', icon: MapPin },
+                      { id: 'customer-dashboard' as NavSection, label: 'Customer Dashboard', icon: LayoutDashboard },
+                      { id: 'customer-bookings' as NavSection, label: 'My Bookings', icon: CalendarClock },
+                      { id: 'customer-profile' as NavSection, label: 'Profile', icon: UserCircle },
+                      {
+                        id: 'customer-notifications' as NavSection,
+                        label: `Notifications${unreadNotifications > 0 ? ` (${unreadNotifications})` : ''}`,
+                        icon: Bell,
+                      },
+                    ].map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => navigate(item.id)}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold ${
+                          activeSection === item.id ? 'bg-[#F28C28] text-[#093C2D]' : 'text-[#FFFFFF] hover:bg-[#FFFFFF]/10'
+                        }`}
+                      >
+                        <item.icon className="w-4 h-4" />
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {user?.role === 'owner' && (
+                  <div className="space-y-1">
+                    {[
+                      { id: 'owner-dashboard' as NavSection, label: 'Owner Dashboard', icon: LayoutDashboard },
+                      { id: 'owner-locations' as NavSection, label: 'My Parking Facilities', icon: Building2 },
+                      { id: 'owner-slots' as NavSection, label: 'Manage Slots', icon: Grid2x2 },
+                      { id: 'owner-bookings' as NavSection, label: 'Bookings', icon: ClipboardList },
+                      {
+                        id: 'owner-notifications' as NavSection,
+                        label: `Notifications${unreadNotifications > 0 ? ` (${unreadNotifications})` : ''}`,
+                        icon: Bell,
+                      },
+                      { id: 'owner-profile' as NavSection, label: 'Profile', icon: UserCircle },
+                    ].map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => navigate(item.id)}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold ${
+                          activeSection === item.id ? 'bg-[#F28C28] text-[#093C2D]' : 'text-[#FFFFFF] hover:bg-[#FFFFFF]/10'
+                        }`}
+                      >
+                        <item.icon className="w-4 h-4" />
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {user?.role === 'admin' && (
+                  <div className="space-y-1">
+                    {[
+                      { id: 'admin-overview' as NavSection, label: 'Admin Dashboard', icon: ShieldCheck },
+                      { id: 'admin-users' as NavSection, label: 'User Management', icon: Users },
+                      { id: 'admin-locations' as NavSection, label: 'Parking Approval', icon: Building2 },
+                      { id: 'admin-bookings' as NavSection, label: 'All Bookings', icon: ClipboardList },
+                      { id: 'admin-analytics' as NavSection, label: 'Analytics', icon: BarChart3 },
+                      { id: 'admin-settings' as NavSection, label: 'System Settings', icon: Settings },
+                    ].map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => navigate(item.id)}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-semibold ${
+                          activeSection === item.id ? 'bg-[#F28C28] text-[#093C2D]' : 'text-[#FFFFFF] hover:bg-[#FFFFFF]/10'
+                        }`}
+                      >
+                        <item.icon className="w-4 h-4" />
+                        <span>{item.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {user ? (
+                <button
+                  type="button"
+                  onClick={handleSignOut}
+                  className="w-full flex items-center justify-center gap-2 rounded-xl border border-[#F28C28] px-3 py-2.5 text-xs font-bold text-[#F28C28]"
+                >
+                  <LogOut className="w-4 h-4" />
+                  <span>Logout</span>
+                </button>
+              ) : (
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setAuthInitialRole('customer');
+                      setAuthModalMode('login');
+                      setAuthModalOpen(true);
+                    }}
+                    className="w-full rounded-xl border border-[#FFFFFF]/30 px-3 py-2.5 text-xs font-semibold text-[#FFFFFF]"
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setAuthInitialRole('customer');
+                      setAuthModalMode('register');
+                      setAuthModalOpen(true);
+                    }}
+                    className="w-full rounded-xl tangerine-cta px-3 py-2.5 text-xs"
+                  >
+                    Create Account
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Main Content */}
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+          {activeSection === 'explore' && (!user || user.role === 'customer') && (
             <ExploreParkingView
               locations={locations}
               loading={locationsLoading}
@@ -486,7 +817,9 @@ export default function App() {
               searchQuery={searchQuery}
               slotType={slotType}
               cityFilter={cityFilter}
+              vehicleTypeFilter={vehicleTypeFilter}
               fallbackNearby={fallbackNearby}
+              savedIds={savedIds}
               onSearchQueryChange={(val) => {
                 setSearchQuery(val);
                 if (!val.trim()) setNearCoords(null);
@@ -494,6 +827,7 @@ export default function App() {
               onNearCoordsChange={setNearCoords}
               onSlotTypeChange={setSlotType}
               onCityFilterChange={setCityFilter}
+              onVehicleTypeFilterChange={setVehicleTypeFilter}
               onWindowChange={(s, e) => {
                 setStartTime(s);
                 setEndTime(e);
@@ -502,77 +836,93 @@ export default function App() {
                 setSearchQuery('');
                 setSlotType('all');
                 setCityFilter('all');
+                setVehicleTypeFilter('all');
                 setNearCoords(null);
               }}
               onOpenBooking={(loc) => {
                 setResumingBooking(null);
                 setBookingTargetLoc(loc);
               }}
+              onToggleSave={handleToggleSave}
+              onListFacilityClick={() => {
+                setAuthInitialRole('owner');
+                setAuthModalMode('register');
+                setAuthModalOpen(true);
+              }}
             />
           )}
 
-          {activeSection === 'bookings' && user && (
+          {isCustomerSection && user?.role === 'customer' && (
             <CustomerBookingsView
+              user={user}
               bookings={customerBookings}
+              savedLocations={savedLocations}
+              notifications={notifications}
               loading={bookingsLoading}
+              initialTab={customerInitialTab}
               onRefresh={() => {
                 loadCustomerBookings();
                 loadLocations();
+                loadSavedLocations();
               }}
+              onRefreshNotifications={loadNotifications}
+              onToggleSave={handleToggleSave}
               onResumePayment={handleResumeBookingPayment}
+              onOpenBooking={(loc) => {
+                setResumingBooking(null);
+                setBookingTargetLoc(loc);
+              }}
+              onUserUpdated={(updated) => setUser(updated)}
               onExplore={() => navigate('explore')}
             />
           )}
 
-          {activeSection === 'profile' && user && (
-            <CustomerProfileView user={user} onUserUpdated={(updated) => setUser(updated)} />
+          {isOwnerSection && user?.role === 'owner' && (
+            <OwnerViews
+              activeSection={activeSection}
+              user={user}
+              notifications={notifications}
+              onRefreshNotifications={loadNotifications}
+              onUserUpdated={(updated) => setUser(updated)}
+            />
           )}
 
-          {(activeSection === 'owner-dashboard' ||
-            activeSection === 'owner-locations' ||
-            activeSection === 'owner-bookings') &&
-            (user?.role === 'owner' || user?.role === 'admin') && (
-              <OwnerViews activeSection={activeSection} />
-            )}
-
-          {(activeSection === 'admin-overview' ||
-            activeSection === 'admin-users' ||
-            activeSection === 'admin-locations' ||
-            activeSection === 'admin-bookings' ||
-            activeSection === 'admin-activity') &&
-            user?.role === 'admin' && <AdminViews activeSection={activeSection} />}
+          {isAdminSection && user?.role === 'admin' && <AdminViews activeSection={activeSection} />}
         </main>
+
+        {authModalOpen && (
+          <AuthModal
+            initialMode={authModalMode}
+            initialRegRole={authInitialRole}
+            onClose={() => setAuthModalOpen(false)}
+            onAuthenticated={handleAuthenticated}
+          />
+        )}
+
+        {bookingTargetLoc && (
+          <BookingModal
+            location={bookingTargetLoc}
+            initialStartTime={startTime}
+            initialEndTime={endTime}
+            existingBooking={resumingBooking}
+            user={user}
+            onRequireAuth={() => {
+              setAuthInitialRole('customer');
+              setAuthModalMode('login');
+              setAuthModalOpen(true);
+            }}
+            onClose={() => {
+              setBookingTargetLoc(null);
+              setResumingBooking(null);
+            }}
+            onBookingCompleted={() => {
+              loadLocations();
+              loadCustomerBookings();
+              loadNotifications();
+            }}
+          />
+        )}
       </div>
-
-      {authModalOpen && (
-        <AuthModal
-          initialMode={authModalMode}
-          onClose={() => setAuthModalOpen(false)}
-          onAuthenticated={handleAuthenticated}
-        />
-      )}
-
-      {bookingTargetLoc && (
-        <BookingModal
-          location={bookingTargetLoc}
-          initialStartTime={startTime}
-          initialEndTime={endTime}
-          existingBooking={resumingBooking}
-          user={user}
-          onRequireAuth={() => {
-            setAuthModalMode('login');
-            setAuthModalOpen(true);
-          }}
-          onClose={() => {
-            setBookingTargetLoc(null);
-            setResumingBooking(null);
-          }}
-          onBookingCompleted={() => {
-            loadLocations();
-            loadCustomerBookings();
-          }}
-        />
-      )}
-    </div>
+    </MotionConfig>
   );
 }

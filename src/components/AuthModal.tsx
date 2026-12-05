@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { X, ShieldCheck, Car, Building2, AlertCircle } from 'lucide-react';
+import { motion, useReducedMotion } from 'motion/react';
+import { X, ShieldCheck, Car, Building2, AlertCircle, ArrowLeft } from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api';
 import type { User } from '../types';
 
 interface AuthModalProps {
   initialMode?: 'login' | 'register' | 'admin';
+  initialRegRole?: 'customer' | 'owner';
   onClose: () => void;
   onAuthenticated: (token: string, user: User) => void;
 }
@@ -15,7 +17,13 @@ interface AdminStatusResponse {
   claimedEmailHint: string | null;
 }
 
-export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: AuthModalProps) {
+export function AuthModal({
+  initialMode = 'login',
+  initialRegRole = 'customer',
+  onClose,
+  onAuthenticated,
+}: AuthModalProps) {
+  const prefersReduced = useReducedMotion();
   const [tab, setTab] = useState<'login' | 'register' | 'admin'>(initialMode);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -25,7 +33,7 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
   const [loginPassword, setLoginPassword] = useState('');
 
   // Register form
-  const [regRole, setRegRole] = useState<'customer' | 'owner'>('customer');
+  const [regRole, setRegRole] = useState<'customer' | 'owner'>(initialRegRole);
   const [regName, setRegName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPassword, setRegPassword] = useState('');
@@ -40,6 +48,14 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
   const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [adminConfirm, setAdminConfirm] = useState('');
+
+  useEffect(() => {
+    setTab(initialMode);
+  }, [initialMode]);
+
+  useEffect(() => {
+    setRegRole(initialRegRole);
+  }, [initialRegRole]);
 
   useEffect(() => {
     if (tab !== 'admin') return;
@@ -143,70 +159,87 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
   }
 
   const needsAdminClaim = Boolean(adminStatus && !adminStatus.hasEnvPasscode && !adminStatus.hasClaimedAdmin);
+  const inputCls =
+    'w-full rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] px-3.5 py-2.5 text-sm text-[#093C2D] placeholder:text-[#0F5C45]/45 focus:border-[#0F5C45] focus:ring-2 focus:ring-[#F28C28] focus:outline-none transition-colors';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-xs p-4">
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-md overflow-hidden shadow-xl">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#093C2D]/70 backdrop-blur-sm p-4">
+      <motion.div
+        initial={prefersReduced ? false : { opacity: 0, scale: 0.96, y: 12 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ duration: 0.2 }}
+        className="white-card rounded-2xl w-full max-w-md overflow-hidden"
+      >
+        <div className="flex items-center justify-between px-6 py-4 bg-[#0F5C45] text-[#FFFFFF]">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">ParkEase Account Access</h2>
-            <p className="text-xs text-slate-500 mt-0.5">Sign in or register as a driver or parking owner</p>
+            <h2 className="font-display text-lg font-bold">
+              {tab === 'admin' ? 'Administrator Access' : 'ParkEase Account Access'}
+            </h2>
+            <p className="text-xs text-[#FFFFFF]/80 mt-0.5">
+              {tab === 'admin'
+                ? 'Secure administrator claim and governance sign-in'
+                : 'Sign in or create a Customer or Parking Owner account'}
+            </p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+            className="p-1.5 rounded-lg text-[#FFFFFF]/80 hover:text-[#F28C28] hover:bg-[#093C2D] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="px-6 pt-4">
-          <div className="grid grid-cols-3 gap-1 p-1 bg-slate-100 rounded-lg">
+        {tab !== 'admin' ? (
+          <div className="px-6 pt-4">
+            <div className="grid grid-cols-2 gap-1 p-1 bg-[#F2F7F5] border border-[#0F5C45]/12 rounded-xl">
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('login');
+                  setError('');
+                }}
+                className={`py-2 px-3 text-xs font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  tab === 'login' ? 'bg-[#0F5C45] text-[#FFFFFF]' : 'text-[#093C2D]/75 hover:text-[#093C2D]'
+                }`}
+              >
+                Sign In
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab('register');
+                  setError('');
+                }}
+                className={`py-2 px-3 text-xs font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                  tab === 'register' ? 'bg-[#0F5C45] text-[#FFFFFF]' : 'text-[#093C2D]/75 hover:text-[#093C2D]'
+                }`}
+              >
+                Create Account
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="px-6 pt-4">
             <button
               type="button"
               onClick={() => {
                 setTab('login');
                 setError('');
               }}
-              className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                tab === 'login' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5C45] hover:text-[#093C2D] cursor-pointer"
             >
-              Sign In
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTab('register');
-                setError('');
-              }}
-              className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                tab === 'register' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Create Account
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTab('admin');
-                setError('');
-              }}
-              className={`py-1.5 px-2 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                tab === 'admin' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Admin Portal
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Driver &amp; Owner Sign In</span>
             </button>
           </div>
-        </div>
+        )}
 
         <div className="p-6 max-h-[80vh] overflow-y-auto">
           {error && (
-            <div className="mb-4 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="mb-4 flex items-start gap-2 rounded-xl border border-[#F28C28] bg-[#FEF3E6] px-3.5 py-2.5 text-xs text-[#093C2D]">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#093C2D]" />
               <span>{error}</span>
             </div>
           )}
@@ -214,59 +247,71 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
           {tab === 'login' && (
             <form onSubmit={handleLogin} className="space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Email Address</label>
+                <label className="block text-xs font-semibold text-[#093C2D] mb-1.5">Email Address</label>
                 <input
                   type="email"
                   required
                   value={loginEmail}
                   onChange={(e) => setLoginEmail(e.target.value)}
                   placeholder="aarav.deshmukh@example.in"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className={inputCls}
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Password</label>
+                <label className="block text-xs font-semibold text-[#093C2D] mb-1.5">Password</label>
                 <input
                   type="password"
                   required
                   value={loginPassword}
                   onChange={(e) => setLoginPassword(e.target.value)}
                   placeholder="Enter your password"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm text-slate-900 focus:border-blue-600 focus:outline-none"
+                  className={inputCls}
                 />
               </div>
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full rounded-md bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 transition-colors"
+                className="w-full rounded-xl tangerine-cta px-4 py-2.5 text-sm font-bold disabled:opacity-60 cursor-pointer"
               >
                 {loading ? 'Signing in...' : 'Sign In'}
               </button>
-              <p className="text-xs text-slate-500 text-center">
-                New to ParkEase?{' '}
+              <div className="pt-2 border-t border-[#0F5C45]/12 flex flex-col items-center gap-2 text-xs text-[#0F5C45]/80">
+                <div>
+                  New to ParkEase?{' '}
+                  <button
+                    type="button"
+                    onClick={() => setTab('register')}
+                    className="text-[#093C2D] font-bold underline hover:text-[#0F5C45] cursor-pointer"
+                  >
+                    Create Account
+                  </button>
+                </div>
                 <button
                   type="button"
-                  onClick={() => setTab('register')}
-                  className="text-blue-600 font-medium hover:underline"
+                  onClick={() => {
+                    setTab('admin');
+                    setError('');
+                  }}
+                  className="text-[11px] font-medium text-[#0F5C45]/75 hover:text-[#093C2D] underline cursor-pointer"
                 >
-                  Register as a Customer or Parking Owner
+                  Administrator Sign In / First-Run Claim
                 </button>
-              </p>
+              </div>
             </form>
           )}
 
           {tab === 'register' && (
             <form onSubmit={handleRegister} className="space-y-3.5">
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1.5">Select Role</label>
+                <label className="block text-xs font-semibold text-[#093C2D] mb-1.5">Account Role</label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setRegRole('customer')}
-                    className={`flex items-center gap-2 rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-bold transition-colors cursor-pointer ${
                       regRole === 'customer'
-                        ? 'border-blue-600 bg-blue-50 text-blue-700'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        ? 'border-[#093C2D] bg-[#F28C28] text-[#093C2D]'
+                        : 'border-[#0F5C45]/15 bg-[#F2F7F5] text-[#093C2D]/75 hover:border-[#0F5C45]/45'
                     }`}
                   >
                     <Car className="w-4 h-4 shrink-0" />
@@ -275,10 +320,10 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
                   <button
                     type="button"
                     onClick={() => setRegRole('owner')}
-                    className={`flex items-center gap-2 rounded-md border px-3 py-2 text-left text-xs font-medium transition-colors ${
+                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-bold transition-colors cursor-pointer ${
                       regRole === 'owner'
-                        ? 'border-blue-600 bg-blue-50 text-blue-700'
-                        : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                        ? 'border-[#093C2D] bg-[#F28C28] text-[#093C2D]'
+                        : 'border-[#0F5C45]/15 bg-[#F2F7F5] text-[#093C2D]/75 hover:border-[#0F5C45]/45'
                     }`}
                   >
                     <Building2 className="w-4 h-4 shrink-0" />
@@ -289,7 +334,7 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Full Name</label>
+                  <label className="block text-xs font-semibold text-[#093C2D] mb-1">Full Name</label>
                   <input
                     type="text"
                     required
@@ -297,35 +342,35 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
                     value={regName}
                     onChange={(e) => setRegName(e.target.value)}
                     placeholder="Aarav Deshmukh"
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                    className={inputCls}
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Phone</label>
+                  <label className="block text-xs font-semibold text-[#093C2D] mb-1">Phone</label>
                   <input
                     type="tel"
                     value={regPhone}
                     onChange={(e) => setRegPhone(e.target.value)}
                     placeholder="+91 98230 12345"
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                    className={inputCls}
                   />
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Email Address</label>
+                <label className="block text-xs font-semibold text-[#093C2D] mb-1">Email Address</label>
                 <input
                   type="email"
                   required
                   value={regEmail}
                   onChange={(e) => setRegEmail(e.target.value)}
                   placeholder="aarav@example.in"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                  className={inputCls}
                 />
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-1">Password (min 6 characters)</label>
+                <label className="block text-xs font-semibold text-[#093C2D] mb-1">Password (min 6 characters)</label>
                 <input
                   type="password"
                   required
@@ -333,30 +378,30 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
                   value={regPassword}
                   onChange={(e) => setRegPassword(e.target.value)}
                   placeholder="Create a secure password"
-                  className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                  className={inputCls}
                 />
               </div>
 
               {regRole === 'customer' && (
                 <div className="grid grid-cols-2 gap-3 pt-1">
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">License Plate</label>
+                    <label className="block text-xs font-semibold text-[#093C2D] mb-1">License Plate</label>
                     <input
                       type="text"
                       value={regPlate}
                       onChange={(e) => setRegPlate(e.target.value.toUpperCase())}
                       placeholder="MH31AB1234"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm font-mono uppercase focus:border-blue-600 focus:outline-none"
+                      className={`${inputCls} font-mono uppercase`}
                     />
                   </div>
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Vehicle Model</label>
+                    <label className="block text-xs font-semibold text-[#093C2D] mb-1">Vehicle Model</label>
                     <input
                       type="text"
                       value={regModel}
                       onChange={(e) => setRegModel(e.target.value)}
                       placeholder="Tata Nexon EV"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                      className={inputCls}
                     />
                   </div>
                 </div>
@@ -365,7 +410,7 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full rounded-md bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-60 transition-colors"
+                className="w-full rounded-xl tangerine-cta px-4 py-2.5 text-sm font-bold disabled:opacity-60 cursor-pointer"
               >
                 {loading
                   ? 'Creating account...'
@@ -379,28 +424,32 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
           {tab === 'admin' && (
             <div>
               {adminStatusLoading ? (
-                <div className="py-8 text-center text-xs text-slate-500">Checking administrator configuration...</div>
+                <div className="py-8 text-center text-xs text-[#0F5C45]/75">Checking administrator configuration...</div>
               ) : (
                 <form onSubmit={handleAdminSubmit} className="space-y-3.5">
-                  <div className="flex items-start gap-2.5 rounded-md border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
-                    <ShieldCheck className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />
+                  <div className="flex items-start gap-2.5 rounded-xl border border-[#0F5C45]/15 bg-[#F2F7F5] p-3.5 text-xs text-[#093C2D]">
+                    <ShieldCheck className="w-4 h-4 text-[#0F5C45] shrink-0 mt-0.5" />
                     <div>
                       {needsAdminClaim ? (
                         <>
-                          <span className="font-semibold text-slate-900 block">First-Run Administrator Claim</span>
-                          <span>
+                          <span className="font-bold block">First-Run Administrator Claim</span>
+                          <span className="text-[#093C2D]/80">
                             No server passcode is set yet. Claim the primary administrator account below to unlock system governance.
                           </span>
                         </>
                       ) : adminStatus?.hasEnvPasscode ? (
                         <>
-                          <span className="font-semibold text-slate-900 block">Environment-Protected Admin Portal</span>
-                          <span>Sign in using your administrator email and configured server passcode.</span>
+                          <span className="font-bold block">Environment-Protected Admin Portal</span>
+                          <span className="text-[#093C2D]/80">
+                            Sign in using your administrator email and configured server passcode.
+                          </span>
                         </>
                       ) : (
                         <>
-                          <span className="font-semibold text-slate-900 block">Administrator Sign In</span>
-                          <span>Enter your claimed administrator email and password.</span>
+                          <span className="font-bold block">Administrator Sign In</span>
+                          <span className="text-[#093C2D]/80">
+                            Enter your claimed administrator email and password.
+                          </span>
                         </>
                       )}
                     </div>
@@ -408,7 +457,7 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
 
                   {needsAdminClaim && (
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Administrator Name</label>
+                      <label className="block text-xs font-semibold text-[#093C2D] mb-1">Administrator Name</label>
                       <input
                         type="text"
                         required
@@ -416,25 +465,25 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
                         value={adminName}
                         onChange={(e) => setAdminName(e.target.value)}
                         placeholder="Primary Administrator"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                        className={inputCls}
                       />
                     </div>
                   )}
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">Administrator Email</label>
+                    <label className="block text-xs font-semibold text-[#093C2D] mb-1">Administrator Email</label>
                     <input
                       type="email"
                       required
                       value={adminEmail}
                       onChange={(e) => setAdminEmail(e.target.value)}
                       placeholder="admin@parkease.com"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                      className={inputCls}
                     />
                   </div>
 
                   <div>
-                    <label className="block text-xs font-medium text-slate-700 mb-1">
+                    <label className="block text-xs font-semibold text-[#093C2D] mb-1">
                       {needsAdminClaim ? 'Create Admin Password (min 8 chars)' : 'Admin Password / Passcode'}
                     </label>
                     <input
@@ -444,13 +493,13 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
                       value={adminPassword}
                       onChange={(e) => setAdminPassword(e.target.value)}
                       placeholder="••••••••"
-                      className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                      className={inputCls}
                     />
                   </div>
 
                   {needsAdminClaim && (
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">Confirm Admin Password</label>
+                      <label className="block text-xs font-semibold text-[#093C2D] mb-1">Confirm Admin Password</label>
                       <input
                         type="password"
                         required
@@ -458,7 +507,7 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
                         value={adminConfirm}
                         onChange={(e) => setAdminConfirm(e.target.value)}
                         placeholder="••••••••"
-                        className="w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                        className={inputCls}
                       />
                     </div>
                   )}
@@ -466,20 +515,20 @@ export function AuthModal({ initialMode = 'login', onClose, onAuthenticated }: A
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full rounded-md bg-slate-900 px-4 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-60 transition-colors"
+                    className="w-full rounded-xl tangerine-cta px-4 py-2.5 text-sm font-bold disabled:opacity-60 cursor-pointer"
                   >
                     {loading
                       ? 'Verifying...'
                       : needsAdminClaim
-                        ? 'Claim & Enter Admin Portal'
-                        : 'Sign In to Admin Portal'}
+                        ? 'Claim & Enter Admin Dashboard'
+                        : 'Sign In to Admin Dashboard'}
                   </button>
                 </form>
               )}
             </div>
           )}
         </div>
-      </div>
+      </motion.div>
     </div>
   );
 }

@@ -13,6 +13,7 @@ export const db = new DatabaseSync(dbPath);
 
 db.exec('PRAGMA journal_mode = WAL;');
 db.exec('PRAGMA foreign_keys = ON;');
+db.exec('PRAGMA busy_timeout = 5000;');
 
 db.exec(`
   CREATE TABLE IF NOT EXISTS users (
@@ -96,7 +97,52 @@ db.exec(`
     details TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS notifications (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'booking_created',
+    booking_id TEXT NOT NULL DEFAULT '',
+    is_read INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS saved_locations (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    location_id TEXT NOT NULL REFERENCES parking_locations(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, location_id)
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_locations_owner ON parking_locations(owner_id);
+  CREATE INDEX IF NOT EXISTS idx_slots_location ON parking_slots(location_id);
+  CREATE INDEX IF NOT EXISTS idx_bookings_slot_window ON bookings(slot_id, status, start_time, end_time);
+  CREATE INDEX IF NOT EXISTS idx_bookings_customer ON bookings(customer_id);
+  CREATE INDEX IF NOT EXISTS idx_bookings_location ON bookings(location_id);
+  CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, created_at);
+  CREATE INDEX IF NOT EXISTS idx_saved_locations_user ON saved_locations(user_id);
 `);
+
+// Safe additive schema migration for vehicle_types & image_urls columns
+const locColumns = db.prepare('PRAGMA table_info(parking_locations)').all() as Array<{ name: string }>;
+if (!locColumns.some((c) => c.name === 'vehicle_types')) {
+  db.exec("ALTER TABLE parking_locations ADD COLUMN vehicle_types TEXT NOT NULL DEFAULT '2W & 4W'");
+}
+if (!locColumns.some((c) => c.name === 'image_urls')) {
+  db.exec("ALTER TABLE parking_locations ADD COLUMN image_urls TEXT NOT NULL DEFAULT '[]'");
+  db.exec(
+    "UPDATE parking_locations SET image_urls = json_array(image_url) WHERE image_url != '' AND image_urls = '[]'",
+  );
+}
+
+// Ensure default platform settings exist
+db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('platform_fee_percent', '8')").run();
+db.prepare("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('auto_approve_locations', '1')").run();
+db.prepare(
+  "INSERT OR IGNORE INTO system_settings (key, value) VALUES ('nagpur_service_notice', 'ParkEase Nagpur smart parking corridor · Sample facilities labeled clearly')",
+).run();
 
 export interface ActorInfo {
   id: string;
@@ -119,6 +165,22 @@ export function logActivity(
   ).run(id, actor.id, actor.name, actor.role, action, entityType, entityId, details, now);
 }
 
+export function createNotification(
+  userId: string,
+  title: string,
+  message: string,
+  type: 'booking_created' | 'booking_confirmed' | 'booking_cancelled' | 'payment_update' | 'facility_status',
+  bookingId = '',
+): void {
+  if (!userId || userId === 'usr_partner_metro' || userId === 'system') return;
+  const id = `ntf_${crypto.randomUUID().slice(0, 12)}`;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO notifications (id, user_id, title, message, type, booking_id, is_read, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+  ).run(id, userId, title, message, type, bookingId, now);
+}
+
 interface SeedLocationDef {
   id: string;
   name: string;
@@ -131,9 +193,10 @@ interface SeedLocationDef {
   image_url: string;
   amenities: string[];
   open_hours: string;
+  vehicle_types?: string;
 }
 
-const INDIAN_LOCATIONS: SeedLocationDef[] = [
+const NAGPUR_LOCATIONS: SeedLocationDef[] = [
   // ---- 20 Nagpur, Maharashtra Facilities ----
   {
     id: 'loc_nagpur_wadi',
@@ -416,258 +479,216 @@ const INDIAN_LOCATIONS: SeedLocationDef[] = [
     open_hours: '24/7',
   },
 
-  // ---- 18 Major Indian City Facilities ----
+  // ---- Additional 14 Nagpur, Maharashtra Facilities (Total 34 Nagpur Locations) ----
   {
-    id: 'loc_pune_hinjewadi',
-    name: 'Hinjewadi Phase 2 Tech Garage',
-    address: 'Rajiv Gandhi Infotech Park, Hinjewadi',
-    city: 'Pune, Maharashtra',
+    id: 'loc_nagpur_manewada',
+    name: 'Manewada Ring Road Smart Plaza',
+    address: 'Manewada Square, Outer Ring Road',
+    city: 'Nagpur, Maharashtra',
     description:
-      'IT park commuter parking garage in Hinjewadi Phase 2 with automated FASTag gates and EV charging bays.',
-    latitude: 18.5913,
-    longitude: 73.7389,
-    price_per_hour: 60,
-    image_url: '/src/assets/images/real_tcs_nagpur_mihan.jpg',
-    amenities: ['EV Charging', 'FASTag Entry', '24/7 CCTV', 'Covered'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_pune_kp',
-    name: 'Koregaon Park Lane 7 Smart Plaza',
-    address: 'North Main Road, Koregaon Park',
-    city: 'Pune, Maharashtra',
-    description:
-      'Evening and weekend dining district parking plaza in Koregaon Park with DC fast chargers.',
-    latitude: 18.5362,
-    longitude: 73.8939,
-    price_per_hour: 75,
-    image_url: '/src/assets/images/real_hyd_ev_charging.jpg',
-    amenities: ['EV Charging', 'Valet Assist', '24/7 CCTV', 'UPI QR Pass'],
-    open_hours: '07:00 – 00:00',
-  },
-  {
-    id: 'loc_pune_shivajinagar',
-    name: 'Shivajinagar Metro Multi-Level',
-    address: 'Jangli Maharaj Road, Shivajinagar',
-    city: 'Pune, Maharashtra',
-    description:
-      'Multi-level smart car parking building serving Shivajinagar Metro interchange and JM Road.',
-    latitude: 18.5308,
-    longitude: 73.8475,
-    price_per_hour: 65,
-    image_url: '/src/assets/images/real_guwahati_multilevel.jpg',
-    amenities: ['Covered', 'Metro Access', '24/7 CCTV', 'Wheelchair Access'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_pune_viman',
-    name: 'Viman Nagar Airport Express Park',
-    address: 'Airport Road, Viman Nagar',
-    city: 'Pune, Maharashtra',
-    description:
-      'Long-stay and short-term airport flyer parking hub 5 minutes from Pune International Airport.',
-    latitude: 18.5679,
-    longitude: 73.9143,
-    price_per_hour: 80,
-    image_url: '/src/assets/images/real_bengaluru_airport_parking.jpg',
-    amenities: ['Airport Shuttle', 'EV Charging', '24/7 CCTV', 'FASTag Entry'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_mumbai_bkc',
-    name: 'BKC Bandra-Kurla Smart Garage',
-    address: 'G Block, Bandra Kurla Complex',
-    city: 'Mumbai, Maharashtra',
-    description:
-      'Corporate financial district smart parking plaza in BKC with valet assist and EV fast chargers.',
-    latitude: 19.0652,
-    longitude: 72.8685,
-    price_per_hour: 120,
-    image_url: '/src/assets/images/real_mumbai_airport_t2.jpg',
-    amenities: ['Covered', 'Valet Assist', 'EV Charging', 'ANPR Entry'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_mumbai_andheri',
-    name: 'Andheri Metro West Transit Lot',
-    address: 'SV Road, Andheri West',
-    city: 'Mumbai, Maharashtra',
-    description:
-      'Metro Line 1 feeder EV parking facility near Andheri West Station with UPI QR checkout.',
-    latitude: 19.1197,
-    longitude: 72.8464,
-    price_per_hour: 90,
-    image_url: '/src/assets/images/real_hyd_ev_charging.jpg',
-    amenities: ['EV Charging', 'Metro Access', '24/7 CCTV', 'UPI QR Pass'],
-    open_hours: '06:00 – 23:30',
-  },
-  {
-    id: 'loc_mumbai_t2',
-    name: 'Chhatrapati Shivaji Terminal 2 Plaza',
-    address: 'Sahar Airport Road, Andheri East',
-    city: 'Mumbai, Maharashtra',
-    description:
-      'Terminal-adjacent covered airport parking structure at Mumbai CSMIA T2 with valet lanes.',
-    latitude: 19.0974,
-    longitude: 72.8745,
-    price_per_hour: 140,
-    image_url: '/src/assets/images/real_mumbai_airport_t2.jpg',
-    amenities: ['Covered', 'Valet Assist', '24/7 CCTV', 'FASTag Entry'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_navimumbai_vashi',
-    name: 'Vashi Station Palm Beach Smart Park',
-    address: 'Palm Beach Marg, Sector 17, Vashi',
-    city: 'Navi Mumbai, Maharashtra',
-    description:
-      'Multi-level commuter and mall parking complex in Vashi with EV bays and wide SUV lanes.',
-    latitude: 19.0645,
-    longitude: 72.9985,
-    price_per_hour: 70,
-    image_url: '/src/assets/images/real_guwahati_multilevel.jpg',
-    amenities: ['Covered', 'EV Charging', '24/7 CCTV', 'Wheelchair Access'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_blr_indiranagar',
-    name: 'Indiranagar 100ft Road EV Hub',
-    address: '100 Feet Road, HAL 2nd Stage, Indiranagar',
-    city: 'Bengaluru, Karnataka',
-    description:
-      'High-speed Tata Power / Delta EV charging and smart retail parking bay in Indiranagar.',
-    latitude: 12.9784,
-    longitude: 77.6408,
-    price_per_hour: 85,
-    image_url: '/src/assets/images/real_tvm_ev_station.jpg',
-    amenities: ['EV Charging', '24/7 CCTV', 'UPI QR Pass', 'Valet Assist'],
-    open_hours: '07:00 – 23:30',
-  },
-  {
-    id: 'loc_blr_kempegowda',
-    name: 'Kempegowda Airport P4 Express Lot',
-    address: 'Devanahalli Terminal Approach, KIA',
-    city: 'Bengaluru, Karnataka',
-    description:
-      'Official BIAL-style express long-stay parking plaza with covered walkways and FASTag lanes.',
-    latitude: 13.1986,
-    longitude: 77.7066,
-    price_per_hour: 110,
-    image_url: '/src/assets/images/real_bengaluru_airport_parking.jpg',
-    amenities: ['FASTag Entry', 'EV Charging', '24/7 CCTV', 'Airport Shuttle'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_blr_whitefield',
-    name: 'Whitefield ITPL Metro Garage',
-    address: 'ITPL Main Road, Whitefield',
-    city: 'Bengaluru, Karnataka',
-    description:
-      'Purple Line Metro & tech-corridor EV fast-charging parking lot in Whitefield.',
-    latitude: 12.985,
-    longitude: 77.7365,
-    price_per_hour: 65,
-    image_url: '/src/assets/images/real_idukki_ev_park.jpg',
-    amenities: ['EV Charging', 'Metro Access', '24/7 CCTV', 'Covered'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_delhi_cp',
-    name: 'Connaught Place Palika Multi-Level',
-    address: 'Baba Kharak Singh Marg, Connaught Place',
-    city: 'New Delhi, Delhi',
-    description:
-      'Central New Delhi automated multi-level car parking hub steps from Rajiv Chowk Metro.',
-    latitude: 28.6315,
-    longitude: 77.2167,
-    price_per_hour: 90,
-    image_url: '/src/assets/images/real_guwahati_multilevel.jpg',
-    amenities: ['Covered', 'Metro Access', '24/7 CCTV', 'FASTag Entry'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_delhi_vaishali',
-    name: 'Vaishali Metro Commuter Park',
-    address: 'Sector 4, Vaishali Metro Station',
-    city: 'Delhi NCR, Uttar Pradesh',
-    description:
-      'High-capacity Metro Blue Line commuter parking yard with compact bays and QR entry.',
-    latitude: 28.6499,
-    longitude: 77.3397,
-    price_per_hour: 50,
-    image_url: '/src/assets/images/real_vaishali_metro_parking.jpg',
-    amenities: ['Metro Access', '24/7 CCTV', 'UPI QR Pass'],
-    open_hours: '05:30 – 23:30',
-  },
-  {
-    id: 'loc_ggn_cyberhub',
-    name: 'DLF CyberHub NH-48 Express Lot',
-    address: 'DLF Phase 2, NH-48 Express Corridor',
-    city: 'Gurugram, Haryana',
-    description:
-      'Expressway-adjacent corporate & dining parking hub in Gurugram with FASTag lanes.',
-    latitude: 28.495,
-    longitude: 77.0895,
-    price_per_hour: 95,
-    image_url: '/src/assets/images/real_nh6_toll_plaza.jpg',
-    amenities: ['FASTag Entry', 'EV Charging', 'Valet Assist', '24/7 CCTV'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_hyd_begumpet',
-    name: 'Begumpet Metro EV Charging Park',
-    address: 'SP Road, Begumpet Metro Station',
-    city: 'Hyderabad, Telangana',
-    description:
-      'Hyderabad Metro station EV fast-charging hub with covered commuter parking slots.',
-    latitude: 17.4375,
-    longitude: 78.4566,
-    price_per_hour: 60,
-    image_url: '/src/assets/images/real_hyd_ev_charging.jpg',
-    amenities: ['EV Charging', 'Metro Access', 'Covered', '24/7 CCTV'],
-    open_hours: '06:00 – 23:30',
-  },
-  {
-    id: 'loc_hyd_hitec',
-    name: 'HITEC City Mindspace Smart Lot',
-    address: 'Madhapur Main Road, HITEC City',
-    city: 'Hyderabad, Telangana',
-    description:
-      'Tech corridor parking lot serving HITEC City offices with UPI pass and EV charging.',
-    latitude: 17.4435,
-    longitude: 78.3772,
-    price_per_hour: 70,
-    image_url: '/src/assets/images/real_car_parking_india.jpg',
-    amenities: ['24/7 CCTV', 'EV Charging', 'UPI QR Pass'],
-    open_hours: '24/7',
-  },
-  {
-    id: 'loc_chn_tnagar',
-    name: 'T. Nagar Pondy Bazaar Smart Lot',
-    address: 'Sir Thyagaraya Road, T. Nagar',
-    city: 'Chennai, Tamil Nadu',
-    description:
-      'Busy shopping district parking hub in T. Nagar with dedicated bay sensors and valet assist.',
-    latitude: 13.0418,
-    longitude: 80.2341,
-    price_per_hour: 65,
-    image_url: '/src/assets/images/real_car_parking_india.jpg',
-    amenities: ['Valet Assist', '24/7 CCTV', 'UPI QR Pass'],
-    open_hours: '08:00 – 23:00',
-  },
-  {
-    id: 'loc_amd_sg',
-    name: 'SG Highway Sindhu Bhavan Lot',
-    address: 'Sarkhej-Gandhinagar Highway',
-    city: 'Ahmedabad, Gujarat',
-    description:
-      'Wide-bay evening & corporate parking courtyard along SG Highway with QR checkout.',
-    latitude: 23.0387,
-    longitude: 72.5078,
-    price_per_hour: 50,
+      'Accessible neighborhood parking courtyard at Manewada Square with covered two-wheeler and SUV bays plus EV charging.',
+    latitude: 21.1062,
+    longitude: 79.1045,
+    price_per_hour: 35,
     image_url: '/src/assets/images/real_panchkula_parking.jpg',
-    amenities: ['24/7 CCTV', 'UPI QR Pass', 'EV Charging'],
+    amenities: ['Covered', 'EV Charging', '24/7 CCTV', 'UPI QR Pass'],
     open_hours: '24/7',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_nandanvan',
+    name: 'Nandanvan Commercial Multi-Bay',
+    address: 'Nandanvan Main Road, Near KDK College',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'Organized student, clinic, and retail commuter parking hub in Nandanvan with dedicated covered and compact slots.',
+    latitude: 21.1325,
+    longitude: 79.1245,
+    price_per_hour: 30,
+    image_url: '/src/assets/images/real_vaishali_metro_parking.jpg',
+    amenities: ['Covered', '24/7 CCTV', 'UPI QR Pass'],
+    open_hours: '06:30 – 23:00',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_sakkardara',
+    name: 'Sakkardara Lakefront Smart Lot',
+    address: 'Sakkardara Square, Umred Road',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'Spacious lakeside smart parking lot at Sakkardara Square serving market visitors and Umred Road commuters.',
+    latitude: 21.1242,
+    longitude: 79.1132,
+    price_per_hour: 35,
+    image_url: '/src/assets/images/real_car_parking_india.jpg',
+    amenities: ['EV Charging', 'Security Guard', 'UPI QR Pass'],
+    open_hours: '06:00 – 23:00',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_reshimbagh',
+    name: 'Reshimbagh Ground Transit Parking',
+    address: 'Reshimbagh Square, Great Nag Road',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'Central South-East Nagpur parking facility near Reshimbagh Ground with wide SUV bays and EV fast charging.',
+    latitude: 21.1318,
+    longitude: 79.1025,
+    price_per_hour: 40,
+    image_url: '/src/assets/images/real_amaravathi_parking.jpg',
+    amenities: ['EV Charging', '24/7 CCTV', 'Wheelchair Access'],
+    open_hours: '24/7',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_khamla',
+    name: 'Khamla Square Urban Parkade',
+    address: 'Khamla Main Road, Near Orange City Hospital',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'Clean multi-bay smart facility serving Khamla, Deendayal Nagar, and Wardha Road hospital visitors.',
+    latitude: 21.1118,
+    longitude: 79.0598,
+    price_per_hour: 45,
+    image_url: '/src/assets/images/real_guwahati_multilevel.jpg',
+    amenities: ['Covered', 'EV Charging', 'Wheelchair Access', '24/7 CCTV'],
+    open_hours: '24/7',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_chinchbhavan',
+    name: 'Chinchbhavan New Airport South Hub',
+    address: 'Wardha Road, Chinchbhavan Metro Junction',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'Maha Metro Orange Line commuter and long-stay airport parking lot near Chinchbhavan Metro Station.',
+    latitude: 21.0738,
+    longitude: 79.0642,
+    price_per_hour: 45,
+    image_url: '/src/assets/images/real_nagpur_airport_metro.jpg',
+    amenities: ['Metro Access', 'FASTag Entry', 'EV Charging', '24/7 CCTV'],
+    open_hours: '24/7',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_koradi',
+    name: 'Koradi Road North Gateway Lot',
+    address: 'Koradi Naka, NH-47 North Corridor',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'Highway transit and temple visitor smart parking hub on Koradi Road with shaded bays and FASTag gates.',
+    latitude: 21.2145,
+    longitude: 79.0842,
+    price_per_hour: 30,
+    image_url: '/src/assets/images/real_nh6_toll_plaza.jpg',
+    amenities: ['FASTag Entry', 'Covered', '24/7 CCTV'],
+    open_hours: '24/7',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_medical',
+    name: 'Medical Square GMCH Smart Garage',
+    address: 'Ajni–Medical Square Road, Hanuman Nagar',
+    city: 'Nagpur, Maharashtra',
+    description:
+      '24/7 covered parking facility serving GMCH Medical Square visitors with dedicated wheelchair-accessible bays.',
+    latitude: 21.1275,
+    longitude: 79.0928,
+    price_per_hour: 45,
+    image_url: '/src/assets/images/real_guwahati_multilevel.jpg',
+    amenities: ['Covered', 'Wheelchair Access', '24/7 CCTV', 'Valet Assist'],
+    open_hours: '24/7',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_cottonmarket',
+    name: 'Cotton Market Metro Civic Lot',
+    address: 'Ghat Road, Near Cotton Market Square',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'Commercial and rail commuter parking facility beside Cotton Market Metro Station with instant UPI pass entry.',
+    latitude: 21.1472,
+    longitude: 79.0915,
+    price_per_hour: 45,
+    image_url: '/src/assets/images/real_nagpur_zeromile_metro.jpg',
+    amenities: ['Metro Access', '24/7 CCTV', 'UPI QR Pass'],
+    open_hours: '06:00 – 23:30',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_station_east',
+    name: 'Nagpur Junction East Rail Park',
+    address: 'Santra Market Gate, Nagpur Railway Station East',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'High-security rail traveler parking hub at Nagpur Junction East entry with 24/7 CCTV and covered EV bays.',
+    latitude: 21.1518,
+    longitude: 79.0942,
+    price_per_hour: 55,
+    image_url: '/src/assets/images/real_nagpur_zeromile_metro.jpg',
+    amenities: ['Covered', 'EV Charging', '24/7 CCTV', 'ANPR Entry'],
+    open_hours: '24/7',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_futala',
+    name: 'Futala Lakefront EV Promenade',
+    address: 'Vayu Sena Nagar Road, Futala Lake',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'Evening leisure and lakeside EV charging courtyard overlooking Futala Lake with zero-hassle UPI QR exit.',
+    latitude: 21.1538,
+    longitude: 79.0432,
+    price_per_hour: 40,
+    image_url: '/src/assets/images/real_tvm_ev_station.jpg',
+    amenities: ['EV Charging', '24/7 CCTV', 'UPI QR Pass'],
+    open_hours: '06:00 – 23:30',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_seminary',
+    name: 'Seminary Hills Botanical Park Lot',
+    address: 'Seminary Hills Road, Near Balodyan',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'Quiet green-canopy parking zone at Seminary Hills ideal for morning walkers, students, and government offices.',
+    latitude: 21.1682,
+    longitude: 79.0558,
+    price_per_hour: 30,
+    image_url: '/src/assets/images/real_idukki_ev_park.jpg',
+    amenities: ['EV Charging', 'Security Guard', 'UPI QR Pass'],
+    open_hours: '05:30 – 21:30',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_wathoda',
+    name: 'Wathoda Symbiosis Tech Plaza',
+    address: 'Wathoda Layout, Outer Ring Road East',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'Campus and outer-ring commercial smart lot serving Wathoda with solar-covered EV pedestals.',
+    latitude: 21.1385,
+    longitude: 79.1462,
+    price_per_hour: 35,
+    image_url: '/src/assets/images/real_hyd_ev_charging.jpg',
+    amenities: ['EV Charging', 'Covered', '24/7 CCTV'],
+    open_hours: '24/7',
+    vehicle_types: '2W & 4W',
+  },
+  {
+    id: 'loc_nagpur_pardi',
+    name: 'Pardi NH-53 East Transit Park',
+    address: 'Bhandara Road, Pardi Square (NH-53)',
+    city: 'Nagpur, Maharashtra',
+    description:
+      'East Nagpur highway gateway parking plaza serving Pardi and Kalamna with FASTag entry and wide commercial bays.',
+    latitude: 21.1562,
+    longitude: 79.1525,
+    price_per_hour: 35,
+    image_url: '/src/assets/images/real_nh6_toll_plaza.jpg',
+    amenities: ['FASTag Entry', '24/7 CCTV', 'Oversized Bays'],
+    open_hours: '24/7',
+    vehicle_types: '4W Only',
   },
 ];
 
@@ -682,8 +703,8 @@ const SLOT_TEMPLATES: Array<{ code: string; floor: string; type: string; delta: 
   { code: 'B-02', floor: 'Level 2', type: 'standard', delta: 0, status: 'maintenance' },
 ];
 
-function seedAllIndianFacilities(): void {
-  const migrated = db.prepare('SELECT value FROM system_settings WHERE key = ?').get('indian_catalog_v2_real_photos') as
+function seedNagpurFacilities(): void {
+  const migrated = db.prepare('SELECT value FROM system_settings WHERE key = ?').get('nagpur_only_catalog_v3') as
     | { value: string }
     | undefined;
   if (migrated?.value === '1') {
@@ -692,14 +713,14 @@ function seedAllIndianFacilities(): void {
 
   const now = new Date().toISOString();
 
-  // Upsert Indian partner and sample driver records (non-loginable)
+  // Upsert Nagpur partner and sample driver records (non-loginable)
   db.prepare(
     `INSERT INTO users (id, name, email, password_hash, role, phone, vehicle_plate, vehicle_model, status, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET name = excluded.name, phone = excluded.phone`,
   ).run(
     'usr_partner_metro',
-    'ParkEase India Smart Mobility Network',
+    'ParkEase Nagpur Smart Mobility Network',
     'partner-network@parkease.in',
     'DISABLED_ACCOUNT',
     'owner',
@@ -727,23 +748,26 @@ function seedAllIndianFacilities(): void {
     now,
   );
 
-  // Clean up legacy non-Indian sample bookings & unbooked US seed locations safely
-  db.prepare(`DELETE FROM bookings WHERE id LIKE 'bk_seed_%'`).run();
-  const legacyUsIds = ['loc_union_square', 'loc_embarcadero_hub', 'loc_gateway_transit', 'loc_soma_courtyard'];
-  for (const usId of legacyUsIds) {
-    const hasRealBookings = db
-      .prepare('SELECT COUNT(*) AS count FROM bookings WHERE location_id = ?')
-      .get(usId) as { count: number };
-    if (hasRealBookings.count === 0) {
-      db.prepare('DELETE FROM parking_locations WHERE id = ?').run(usId);
+  // Remove or deactivate non-Nagpur locations so platform remains Nagpur-only
+  const nonNagpurRows = db
+    .prepare("SELECT id FROM parking_locations WHERE LOWER(city) NOT LIKE '%nagpur%'")
+    .all() as Array<{ id: string }>;
+  for (const row of nonNagpurRows) {
+    const bkCount = db.prepare('SELECT COUNT(*) AS count FROM bookings WHERE location_id = ?').get(row.id) as {
+      count: number;
+    };
+    if (bkCount.count === 0) {
+      db.prepare('DELETE FROM parking_locations WHERE id = ?').run(row.id);
+    } else {
+      db.prepare("UPDATE parking_locations SET is_active = 0, approval_status = 'suspended' WHERE id = ?").run(row.id);
     }
   }
 
   const upsertLoc = db.prepare(
     `INSERT INTO parking_locations (
       id, owner_id, name, address, city, description, latitude, longitude,
-      price_per_hour, image_url, amenities, open_hours, is_active, approval_status, created_at, updated_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'approved', ?, ?)
+      price_per_hour, image_url, image_urls, amenities, open_hours, vehicle_types, is_active, approval_status, created_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'approved', ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       name = excluded.name,
       address = excluded.address,
@@ -753,8 +777,10 @@ function seedAllIndianFacilities(): void {
       longitude = excluded.longitude,
       price_per_hour = excluded.price_per_hour,
       image_url = excluded.image_url,
+      image_urls = excluded.image_urls,
       amenities = excluded.amenities,
       open_hours = excluded.open_hours,
+      vehicle_types = excluded.vehicle_types,
       updated_at = excluded.updated_at`,
   );
 
@@ -764,7 +790,7 @@ function seedAllIndianFacilities(): void {
      ON CONFLICT(id) DO UPDATE SET hourly_rate = excluded.hourly_rate`,
   );
 
-  for (const loc of INDIAN_LOCATIONS) {
+  for (const loc of NAGPUR_LOCATIONS) {
     upsertLoc.run(
       loc.id,
       'usr_partner_metro',
@@ -776,8 +802,10 @@ function seedAllIndianFacilities(): void {
       loc.longitude,
       loc.price_per_hour,
       loc.image_url,
+      JSON.stringify(loc.image_url ? [loc.image_url] : []),
       JSON.stringify(loc.amenities),
       loc.open_hours,
+      loc.vehicle_types || '2W & 4W',
       now,
       now,
     );
@@ -788,16 +816,6 @@ function seedAllIndianFacilities(): void {
       upsertSlot.run(slotId, loc.id, st.code, st.floor, st.type, rate, st.status, now);
     }
   }
-
-  // Upgrade any user-created locations that previously referenced AI/legacy placeholder files
-  const replacePhoto = db.prepare('UPDATE parking_locations SET image_url = ?, updated_at = ? WHERE image_url LIKE ?');
-  replacePhoto.run('/src/assets/images/real_guwahati_multilevel.jpg', now, '%india_metro_garage%');
-  replacePhoto.run('/src/assets/images/real_tvm_ev_station.jpg', now, '%india_ev_charging%');
-  replacePhoto.run('/src/assets/images/real_bengaluru_airport_parking.jpg', now, '%india_airport_plaza%');
-  replacePhoto.run('/src/assets/images/real_nh6_toll_plaza.jpg', now, '%india_highway_wadi%');
-  replacePhoto.run('/src/assets/images/real_panchkula_parking.jpg', now, '%india_sadar_basement%');
-  replacePhoto.run('/src/assets/images/real_nagpur_vca.jpg', now, '%india_civillines_lot%');
-  replacePhoto.run('/src/assets/images/real_guwahati_multilevel.jpg', now, '%parking_%');
 
   // Seed realistic Nagpur INR bookings for analytics charts
   const baseDate = new Date();
@@ -856,14 +874,15 @@ function seedAllIndianFacilities(): void {
   db.prepare(`INSERT OR REPLACE INTO system_settings (key, value) VALUES ('indian_catalog_v1', '1')`).run();
   db.prepare(`INSERT OR REPLACE INTO system_settings (key, value) VALUES ('indian_photos_v1', '1')`).run();
   db.prepare(`INSERT OR REPLACE INTO system_settings (key, value) VALUES ('indian_catalog_v2_real_photos', '1')`).run();
+  db.prepare(`INSERT OR REPLACE INTO system_settings (key, value) VALUES ('nagpur_only_catalog_v3', '1')`).run();
 
   logActivity(
     { id: 'system', name: 'System Bootstrap', role: 'admin' },
-    'SYSTEM_SEED_IN_38',
+    'SYSTEM_SEED_NAGPUR_34',
     'location',
     'loc_nagpur_sitabuldi',
-    `Initialized ${INDIAN_LOCATIONS.length} Indian parking facilities (${INDIAN_LOCATIONS.length * 8} bays) with authentic photographs.`,
+    `Initialized ${NAGPUR_LOCATIONS.length} Nagpur, Maharashtra parking facilities (${NAGPUR_LOCATIONS.length * 8} bays).`,
   );
 }
 
-seedAllIndianFacilities();
+seedNagpurFacilities();

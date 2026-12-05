@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { motion, useReducedMotion } from 'motion/react';
 import {
   X,
   Zap,
@@ -54,6 +55,7 @@ export function BookingModal({
   onClose,
   onBookingCompleted,
 }: BookingModalProps) {
+  const prefersReduced = useReducedMotion();
   const [step, setStep] = useState<'slot' | 'payment' | 'confirmation'>(
     existingBooking ? (existingBooking.payment_status === 'success' ? 'confirmation' : 'payment') : 'slot',
   );
@@ -94,11 +96,12 @@ export function BookingModal({
     apiFetch<{ location: ParkingLocation; slots: ParkingSlot[] }>(`/api/locations/${location.id}?${params.toString()}`)
       .then((res) => {
         if (!active) return;
-        setSlots(res.slots);
+        const nextSlots = Array.isArray(res?.slots) ? res.slots : [];
+        setSlots(nextSlots);
         setSelectedSlotId((prev) => {
-          const stillOpen = res.slots.find((s) => s.id === prev && s.is_available_in_window);
+          const stillOpen = nextSlots.find((s) => s.id === prev && s.is_available_in_window);
           if (stillOpen) return prev;
-          const firstOpen = res.slots.find((s) => s.is_available_in_window);
+          const firstOpen = nextSlots.find((s) => s.is_available_in_window);
           return firstOpen ? firstOpen.id : '';
         });
       })
@@ -243,12 +246,17 @@ export function BookingModal({
   const selectedSlot = slots.find((s) => s.id === selectedSlotId);
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/55 backdrop-blur-xs p-4">
-      <div className="bg-white border border-slate-200 rounded-xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#093C2D]/70 backdrop-blur-sm p-4">
+      <motion.div
+        initial={prefersReduced ? false : { opacity: 0, scale: 0.97, y: 12 }}
+        animate={{ opacity: 1, scale: 1, y: 0 }}
+        transition={{ duration: 0.2 }}
+        className="white-card rounded-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden"
+      >
+        <div className="flex items-center justify-between px-6 py-4 bg-[#0F5C45] text-[#FFFFFF] shrink-0">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">{location.name}</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <h2 className="font-display text-lg font-bold">{location.name}</h2>
+            <p className="text-xs text-[#FFFFFF]/80 mt-0.5">
               {location.address}, {location.city} · Open {location.open_hours}
             </p>
           </div>
@@ -256,38 +264,40 @@ export function BookingModal({
             type="button"
             onClick={onClose}
             aria-label="Close booking dialog"
-            className="p-1.5 rounded-md text-slate-500 hover:text-slate-900 hover:bg-slate-100 transition-colors"
+            className="p-1.5 rounded-lg text-[#FFFFFF]/80 hover:text-[#F28C28] hover:bg-[#093C2D] transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* Step Progress Strip */}
-        <div className="px-6 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center gap-6 text-xs shrink-0">
-          <span className={step === 'slot' ? 'font-semibold text-blue-600' : 'text-slate-500'}>
-            01. Time & Bay Selection
+        <div className="px-6 py-2.5 bg-[#F2F7F5] border-b border-[#0F5C45]/12 flex items-center gap-5 text-xs shrink-0 overflow-x-auto">
+          <span className={`whitespace-nowrap ${step === 'slot' ? 'font-bold text-[#093C2D]' : 'text-[#0F5C45]/55'}`}>
+            01. Time &amp; Bay Selection
           </span>
-          <span className="text-slate-300">/</span>
-          <span className={step === 'payment' ? 'font-semibold text-blue-600' : 'text-slate-500'}>
+          <span className="text-[#0F5C45]/30">/</span>
+          <span className={`whitespace-nowrap ${step === 'payment' ? 'font-bold text-[#093C2D]' : 'text-[#0F5C45]/55'}`}>
             02. Demo Payment
           </span>
-          <span className="text-slate-300">/</span>
-          <span className={step === 'confirmation' ? 'font-semibold text-emerald-700' : 'text-slate-500'}>
+          <span className="text-[#0F5C45]/30">/</span>
+          <span
+            className={`whitespace-nowrap ${step === 'confirmation' ? 'font-bold text-[#093C2D]' : 'text-[#0F5C45]/55'}`}
+          >
             03. Confirmation
           </span>
         </div>
 
         <div className="p-6 overflow-y-auto space-y-5">
           {error && (
-            <div className="flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2 rounded-xl border border-[#F28C28] bg-[#FEF3E6] px-3.5 py-2.5 text-xs text-[#093C2D]">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#093C2D]" />
               <span>{error}</span>
             </div>
           )}
 
           {paymentNotice && (
-            <div className="flex items-start gap-2 rounded-md border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800">
-              <Clock className="w-4 h-4 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2 rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] px-3.5 py-2.5 text-xs text-[#093C2D]">
+              <Clock className="w-4 h-4 shrink-0 mt-0.5 text-[#0F5C45]" />
               <span>{paymentNotice}</span>
             </div>
           )}
@@ -296,47 +306,47 @@ export function BookingModal({
             <>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Arrival Time</label>
+                  <label className="block text-xs font-semibold text-[#093C2D] mb-1">Arrival Time</label>
                   <input
                     type="datetime-local"
                     value={startLocal}
                     onChange={(e) => setStartLocal(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums focus:border-blue-600 focus:outline-none"
+                    className="w-full rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] px-3 py-2 text-xs font-mono tabular-nums text-[#093C2D] focus:border-[#0F5C45] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Departure Time</label>
+                  <label className="block text-xs font-semibold text-[#093C2D] mb-1">Departure Time</label>
                   <input
                     type="datetime-local"
                     value={endLocal}
                     onChange={(e) => setEndLocal(e.target.value)}
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-mono tabular-nums focus:border-blue-600 focus:outline-none"
+                    className="w-full rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] px-3 py-2 text-xs font-mono tabular-nums text-[#093C2D] focus:border-[#0F5C45] focus:outline-none"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 mb-1">Vehicle Plate</label>
+                  <label className="block text-xs font-semibold text-[#093C2D] mb-1">Vehicle Plate</label>
                   <input
                     type="text"
                     value={vehiclePlate}
                     onChange={(e) => setVehiclePlate(e.target.value.toUpperCase())}
                     placeholder="MH31AB1234"
-                    className="w-full rounded-md border border-slate-300 px-3 py-2 text-xs font-mono uppercase focus:border-blue-600 focus:outline-none"
+                    className="w-full rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] px-3 py-2 text-xs font-mono uppercase text-[#093C2D] focus:border-[#0F5C45] focus:outline-none"
                   />
                 </div>
               </div>
 
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
-                  <h3 className="text-sm font-semibold text-slate-900">Select Parking Bay</h3>
-                  <div className="flex items-center gap-4 text-xs text-slate-600">
+                  <h3 className="text-sm font-bold text-[#093C2D]">Select Parking Bay</h3>
+                  <div className="flex items-center gap-4 text-xs text-[#0F5C45]">
                     <span className="inline-flex items-center gap-1">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Available
+                      <CheckCircle2 className="w-3.5 h-3.5 text-[#0F5C45]" /> Available
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <Lock className="w-3.5 h-3.5 text-red-600" /> Reserved
+                      <Lock className="w-3.5 h-3.5 text-[#0F5C45]/65" /> Reserved
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <Wrench className="w-3.5 h-3.5 text-amber-600" /> Maintenance
+                      <Wrench className="w-3.5 h-3.5 text-[#F28C28]" /> Maintenance
                     </span>
                   </div>
                 </div>
@@ -344,18 +354,18 @@ export function BookingModal({
                 {slotsLoading ? (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                     {Array.from({ length: 8 }).map((_, i) => (
-                      <div key={i} className="h-20 rounded-lg bg-slate-100 animate-pulse" />
+                      <div key={i} className="h-20 rounded-xl bg-[#F2F7F5] animate-pulse" />
                     ))}
                   </div>
                 ) : slots.length === 0 ? (
-                  <div className="rounded-lg border border-slate-200 p-6 text-center text-xs text-slate-500">
+                  <div className="rounded-xl border border-[#0F5C45]/15 p-6 text-center text-xs text-[#0F5C45]/75">
                     No parking slots configured for this facility yet.
                   </div>
                 ) : (
                   <div className="space-y-4">
                     {floors.map((floor) => (
                       <div key={floor}>
-                        <div className="text-xs font-medium text-slate-500 mb-2">{floor}</div>
+                        <div className="text-xs font-semibold text-[#0F5C45] mb-2">{floor}</div>
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
                           {slots
                             .filter((s) => s.floor === floor)
@@ -370,32 +380,34 @@ export function BookingModal({
                                   type="button"
                                   disabled={!isAvailable}
                                   onClick={() => setSelectedSlotId(slot.id)}
-                                  className={`text-left rounded-lg border p-3 transition-colors ${
+                                  className={`text-left rounded-xl border p-3 transition-all ${
                                     isSelected
-                                      ? 'border-blue-600 bg-blue-50 ring-1 ring-blue-600'
+                                      ? 'border-[#093C2D] bg-[#F28C28] text-[#093C2D] ring-2 ring-[#0F5C45]/25 cursor-pointer'
                                       : isAvailable
-                                        ? 'border-slate-200 bg-white hover:border-slate-400'
-                                        : 'border-slate-200 bg-slate-50 opacity-70 cursor-not-allowed'
+                                        ? 'border-[#0F5C45]/15 bg-[#F2F7F5] hover:border-[#0F5C45] cursor-pointer'
+                                        : 'border-[#0F5C45]/10 bg-[#E5EFE9]/60 opacity-55 cursor-not-allowed'
                                   }`}
                                 >
                                   <div className="flex items-center justify-between gap-1">
-                                    <span className="font-mono text-sm font-semibold text-slate-900">{slot.slot_code}</span>
-                                    {slot.slot_type === 'ev' && <Zap className="w-3.5 h-3.5 text-blue-600" />}
-                                    {slot.slot_type === 'accessible' && <Shield className="w-3.5 h-3.5 text-slate-600" />}
+                                    <span className="font-mono text-sm font-bold text-[#093C2D]">{slot.slot_code}</span>
+                                    {slot.slot_type === 'ev' && <Zap className="w-3.5 h-3.5 text-[#093C2D]" />}
+                                    {slot.slot_type === 'accessible' && (
+                                      <Shield className="w-3.5 h-3.5 text-[#093C2D]" />
+                                    )}
                                   </div>
-                                  <div className="mt-1 flex items-center justify-between text-[11px] text-slate-600">
+                                  <div className="mt-1 flex items-center justify-between text-[11px] text-[#093C2D]/75">
                                     <span className="capitalize">{slot.slot_type}</span>
-                                    <span className="font-mono tabular-nums font-medium">
-                                      ₹{slot.hourly_rate.toFixed(2)}/hr
+                                    <span className="font-mono tabular-nums font-bold text-[#093C2D]">
+                                      ₹{slot.hourly_rate.toFixed(0)}/hr
                                     </span>
                                   </div>
-                                  <div className="mt-2 text-[11px] font-medium">
+                                  <div className="mt-2 text-[11px] font-semibold">
                                     {isAvailable ? (
-                                      <span className="text-emerald-700">Available</span>
+                                      <span className="text-[#093C2D]">Available</span>
                                     ) : isBooked ? (
-                                      <span className="text-red-700">Reserved</span>
+                                      <span className="text-[#0F5C45]/75">Reserved</span>
                                     ) : (
-                                      <span className="text-amber-700 capitalize">{slot.status}</span>
+                                      <span className="text-[#0F5C45]/70 capitalize">{slot.status}</span>
                                     )}
                                   </div>
                                 </button>
@@ -409,19 +421,19 @@ export function BookingModal({
               </div>
 
               {quote && selectedSlot && (
-                <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                  <div className="space-y-1 text-xs text-slate-600">
-                    <div className="font-semibold text-slate-900">
+                <div className="rounded-xl bg-[#0F5C45] text-[#FFFFFF] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="space-y-1 text-xs text-[#FFFFFF]/85">
+                    <div className="font-bold text-[#FFFFFF]">
                       Bay {selectedSlot.slot_code} ({selectedSlot.floor}) · {quote.hours} hrs
                     </div>
                     <div className="font-mono tabular-nums">
-                      Base ₹{quote.baseAmount.toFixed(2)} + GST & Platform Fee ₹{quote.serviceFee.toFixed(2)}
+                      Base ₹{quote.baseAmount.toFixed(2)} + GST &amp; Platform Fee ₹{quote.serviceFee.toFixed(2)}
                     </div>
                   </div>
                   <div className="flex items-center gap-4">
                     <div className="text-right">
-                      <div className="text-[11px] text-slate-500">Total Due</div>
-                      <div className="text-lg font-bold font-mono tabular-nums text-slate-900">
+                      <div className="text-[11px] text-[#FFFFFF]/75">Total Due</div>
+                      <div className="text-lg font-bold font-mono tabular-nums text-[#F28C28]">
                         ₹{quote.totalAmount.toFixed(2)}
                       </div>
                     </div>
@@ -429,7 +441,7 @@ export function BookingModal({
                       type="button"
                       disabled={submitting || !quote.available}
                       onClick={handleReserveSlot}
-                      className="rounded-md bg-blue-600 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap"
+                      className="rounded-xl tangerine-cta px-4 py-2.5 text-sm font-bold disabled:opacity-50 whitespace-nowrap cursor-pointer"
                     >
                       {submitting ? 'Reserving...' : user ? 'Reserve & Pay' : 'Sign In to Book'}
                     </button>
@@ -441,37 +453,37 @@ export function BookingModal({
 
           {step === 'payment' && activeBooking && (
             <div className="space-y-5">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div className="rounded-xl border border-[#0F5C45]/15 bg-[#F2F7F5] p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
                 <div>
-                  <span className="text-slate-500 block">Booking Ref</span>
-                  <span className="font-mono font-semibold text-slate-900">{activeBooking.booking_ref}</span>
+                  <span className="text-[#0F5C45]/75 block">Booking Ref</span>
+                  <span className="font-mono font-bold text-[#093C2D]">{activeBooking.booking_ref}</span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">Bay & Plate</span>
-                  <span className="font-mono font-semibold text-slate-900">
+                  <span className="text-[#0F5C45]/75 block">Bay &amp; Plate</span>
+                  <span className="font-mono font-bold text-[#093C2D]">
                     {activeBooking.slot_code} · {activeBooking.vehicle_plate}
                   </span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">Duration</span>
-                  <span className="font-mono font-semibold text-slate-900">{activeBooking.hours} hrs</span>
+                  <span className="text-[#0F5C45]/75 block">Duration</span>
+                  <span className="font-mono font-bold text-[#093C2D]">{activeBooking.hours} hrs</span>
                 </div>
                 <div>
-                  <span className="text-slate-500 block">Total Amount</span>
-                  <span className="font-mono font-bold text-slate-900">₹{activeBooking.total_amount.toFixed(2)}</span>
+                  <span className="text-[#0F5C45]/75 block">Total Amount</span>
+                  <span className="font-mono font-bold text-[#093C2D]">₹{activeBooking.total_amount.toFixed(2)}</span>
                 </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-2">Payment Method</label>
+                <label className="block text-xs font-semibold text-[#093C2D] mb-2">Payment Method</label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('upi')}
-                    className={`flex items-center justify-center gap-2 rounded-md border py-2.5 px-3 text-xs font-medium transition-colors ${
+                    className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 px-3 text-xs font-bold transition-colors cursor-pointer ${
                       paymentMethod === 'upi'
-                        ? 'border-blue-600 bg-blue-50 text-blue-700'
-                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                        ? 'border-[#093C2D] bg-[#F28C28] text-[#093C2D]'
+                        : 'border-[#0F5C45]/15 bg-[#F2F7F5] text-[#093C2D]/80 hover:border-[#0F5C45]'
                     }`}
                   >
                     <Smartphone className="w-4 h-4 shrink-0" />
@@ -480,10 +492,10 @@ export function BookingModal({
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('card')}
-                    className={`flex items-center justify-center gap-2 rounded-md border py-2.5 px-3 text-xs font-medium transition-colors ${
+                    className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 px-3 text-xs font-bold transition-colors cursor-pointer ${
                       paymentMethod === 'card'
-                        ? 'border-blue-600 bg-blue-50 text-blue-700'
-                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                        ? 'border-[#093C2D] bg-[#F28C28] text-[#093C2D]'
+                        : 'border-[#0F5C45]/15 bg-[#F2F7F5] text-[#093C2D]/80 hover:border-[#0F5C45]'
                     }`}
                   >
                     <CreditCard className="w-4 h-4 shrink-0" />
@@ -492,10 +504,10 @@ export function BookingModal({
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('wallet')}
-                    className={`flex items-center justify-center gap-2 rounded-md border py-2.5 px-3 text-xs font-medium transition-colors ${
+                    className={`flex items-center justify-center gap-2 rounded-xl border py-2.5 px-3 text-xs font-bold transition-colors cursor-pointer ${
                       paymentMethod === 'wallet'
-                        ? 'border-blue-600 bg-blue-50 text-blue-700'
-                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                        ? 'border-[#093C2D] bg-[#F28C28] text-[#093C2D]'
+                        : 'border-[#0F5C45]/15 bg-[#F2F7F5] text-[#093C2D]/80 hover:border-[#0F5C45]'
                     }`}
                   >
                     <Wallet className="w-4 h-4 shrink-0" />
@@ -505,17 +517,17 @@ export function BookingModal({
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 mb-2">
+                <label className="block text-xs font-semibold text-[#093C2D] mb-2">
                   Demo Gateway Outcome Simulation
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setSimulateOutcome('success')}
-                    className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+                    className={`rounded-xl border px-3 py-2 text-left text-xs font-bold transition-colors cursor-pointer ${
                       simulateOutcome === 'success'
-                        ? 'border-emerald-600 bg-emerald-50 text-emerald-800 font-medium'
-                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                        ? 'border-[#093C2D] bg-[#F28C28] text-[#093C2D]'
+                        : 'border-[#0F5C45]/15 bg-[#F2F7F5] text-[#093C2D]/80 hover:border-[#0F5C45]'
                     }`}
                   >
                     Approve Payment (Success)
@@ -523,10 +535,10 @@ export function BookingModal({
                   <button
                     type="button"
                     onClick={() => setSimulateOutcome('failed')}
-                    className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+                    className={`rounded-xl border px-3 py-2 text-left text-xs font-bold transition-colors cursor-pointer ${
                       simulateOutcome === 'failed'
-                        ? 'border-red-600 bg-red-50 text-red-800 font-medium'
-                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                        ? 'border-[#093C2D] bg-[#093C2D] text-[#F28C28]'
+                        : 'border-[#0F5C45]/15 bg-[#F2F7F5] text-[#093C2D]/80 hover:border-[#0F5C45]'
                     }`}
                   >
                     Simulate Decline (Failed)
@@ -534,10 +546,10 @@ export function BookingModal({
                   <button
                     type="button"
                     onClick={() => setSimulateOutcome('pending')}
-                    className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+                    className={`rounded-xl border px-3 py-2 text-left text-xs font-bold transition-colors cursor-pointer ${
                       simulateOutcome === 'pending'
-                        ? 'border-amber-600 bg-amber-50 text-amber-800 font-medium'
-                        : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                        ? 'border-[#0F5C45] bg-[#0F5C45] text-[#FFFFFF]'
+                        : 'border-[#0F5C45]/15 bg-[#F2F7F5] text-[#093C2D]/80 hover:border-[#0F5C45]'
                     }`}
                   >
                     Hold for Bank (Pending)
@@ -546,9 +558,9 @@ export function BookingModal({
               </div>
 
               {activeBooking.payment_status === 'pending' && activeBooking.transaction_id ? (
-                <div className="rounded-lg border border-amber-200 bg-amber-50/70 p-4 space-y-3">
+                <div className="rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] p-4 space-y-3">
                   <div className="flex items-center justify-between">
-                    <span className="text-xs font-semibold text-amber-900">
+                    <span className="text-xs font-bold text-[#093C2D]">
                       Pending Bank Settlement · {activeBooking.transaction_id}
                     </span>
                     <StatusIndicator status="pending" />
@@ -558,7 +570,7 @@ export function BookingModal({
                       type="button"
                       disabled={submitting}
                       onClick={() => handleResolvePending('success')}
-                      className="rounded-md bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white hover:bg-emerald-700 transition-colors"
+                      className="rounded-lg tangerine-cta px-3.5 py-2 text-xs font-bold cursor-pointer"
                     >
                       Confirm Settlement (Success)
                     </button>
@@ -566,7 +578,7 @@ export function BookingModal({
                       type="button"
                       disabled={submitting}
                       onClick={() => handleResolvePending('failed')}
-                      className="rounded-md border border-red-300 bg-white px-3.5 py-2 text-xs font-medium text-red-700 hover:bg-red-50 transition-colors"
+                      className="rounded-lg border border-[#0F5C45]/25 bg-[#FFFFFF] px-3.5 py-2 text-xs font-semibold text-[#093C2D] hover:bg-[#093C2D] hover:text-[#FFFFFF] transition-colors cursor-pointer"
                     >
                       Simulate Timeout (Failed)
                     </button>
@@ -574,11 +586,11 @@ export function BookingModal({
                 </div>
               ) : null}
 
-              <div className="flex items-center justify-between pt-2 border-t border-slate-200">
+              <div className="flex items-center justify-between pt-2 border-t border-[#0F5C45]/12">
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-md border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                  className="rounded-xl border border-[#0F5C45]/20 px-4 py-2 text-xs font-semibold text-[#093C2D] hover:bg-[#F2F7F5] cursor-pointer"
                 >
                   Pay Later
                 </button>
@@ -586,7 +598,7 @@ export function BookingModal({
                   type="button"
                   disabled={submitting}
                   onClick={handleProcessPayment}
-                  className="rounded-md bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-800 disabled:opacity-50 transition-colors"
+                  className="rounded-xl tangerine-cta px-5 py-2.5 text-sm font-bold disabled:opacity-50 cursor-pointer"
                 >
                   {submitting
                     ? 'Processing...'
@@ -600,45 +612,45 @@ export function BookingModal({
 
           {step === 'confirmation' && activeBooking && (
             <div className="space-y-5 py-2">
-              <div className="flex items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4">
-                <CheckCircle2 className="w-6 h-6 text-emerald-600 shrink-0" />
+              <div className="flex items-center gap-3 rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] p-4">
+                <CheckCircle2 className="w-6 h-6 text-[#0F5C45] shrink-0" />
                 <div>
-                  <h3 className="text-sm font-semibold text-emerald-950">Parking Reservation Confirmed</h3>
-                  <p className="text-xs text-emerald-800 mt-0.5">
+                  <h3 className="text-sm font-bold text-[#093C2D]">Parking Reservation Confirmed</h3>
+                  <p className="text-xs text-[#0F5C45] mt-0.5">
                     Your bay is locked for your scheduled arrival window. Present your booking reference at the gate.
                   </p>
                 </div>
               </div>
 
-              <div className="rounded-lg border border-slate-200 divide-y divide-slate-200 text-xs">
+              <div className="rounded-xl border border-[#0F5C45]/15 bg-[#FFFFFF] divide-y divide-[#0F5C45]/10 text-xs overflow-hidden">
                 <div className="flex justify-between px-4 py-2.5">
-                  <span className="text-slate-500">Booking Reference</span>
-                  <span className="font-mono font-semibold text-slate-900">{activeBooking.booking_ref}</span>
+                  <span className="text-[#0F5C45]/80">Booking Reference</span>
+                  <span className="font-mono font-bold text-[#093C2D]">{activeBooking.booking_ref}</span>
                 </div>
                 <div className="flex justify-between px-4 py-2.5">
-                  <span className="text-slate-500">Transaction ID</span>
-                  <span className="font-mono text-slate-900">{activeBooking.transaction_id}</span>
+                  <span className="text-[#0F5C45]/80">Transaction ID</span>
+                  <span className="font-mono text-[#093C2D]">{activeBooking.transaction_id}</span>
                 </div>
                 <div className="flex justify-between px-4 py-2.5">
-                  <span className="text-slate-500">Facility & Bay</span>
-                  <span className="font-medium text-slate-900">
+                  <span className="text-[#0F5C45]/80">Facility &amp; Bay</span>
+                  <span className="font-semibold text-[#093C2D]">
                     {activeBooking.location_name || location.name} · Bay {activeBooking.slot_code}
                   </span>
                 </div>
                 <div className="flex justify-between px-4 py-2.5">
-                  <span className="text-slate-500">Schedule</span>
-                  <span className="font-mono tabular-nums text-slate-900">
+                  <span className="text-[#0F5C45]/80">Schedule</span>
+                  <span className="font-mono tabular-nums text-[#093C2D]">
                     {new Date(activeBooking.start_time).toLocaleString('en-IN')} –{' '}
                     {new Date(activeBooking.end_time).toLocaleTimeString('en-IN')}
                   </span>
                 </div>
                 <div className="flex justify-between px-4 py-2.5">
-                  <span className="text-slate-500">Vehicle Plate</span>
-                  <span className="font-mono font-medium text-slate-900">{activeBooking.vehicle_plate}</span>
+                  <span className="text-[#0F5C45]/80">Vehicle Plate</span>
+                  <span className="font-mono font-semibold text-[#093C2D]">{activeBooking.vehicle_plate}</span>
                 </div>
-                <div className="flex justify-between px-4 py-2.5 bg-slate-50">
-                  <span className="font-semibold text-slate-900">Total Paid</span>
-                  <span className="font-mono font-bold text-slate-900">₹{activeBooking.total_amount.toFixed(2)}</span>
+                <div className="flex justify-between px-4 py-2.5 bg-[#0F5C45] text-[#FFFFFF]">
+                  <span className="font-semibold">Total Paid</span>
+                  <span className="font-mono font-bold text-[#F28C28]">₹{activeBooking.total_amount.toFixed(2)}</span>
                 </div>
               </div>
 
@@ -646,7 +658,7 @@ export function BookingModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="rounded-md bg-slate-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-slate-800 transition-colors"
+                  className="rounded-xl tangerine-cta px-5 py-2.5 text-sm font-bold cursor-pointer"
                 >
                   Done
                 </button>
@@ -654,7 +666,7 @@ export function BookingModal({
             </div>
           )}
         </div>
-      </div>
+      </motion.div>
     </div>
   );
 }

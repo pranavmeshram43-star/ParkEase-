@@ -27,14 +27,18 @@ export interface ParkingLocation {
   longitude: number;
   price_per_hour: number;
   image_url: string;
+  image_urls?: string[];
   amenities: string[];
   open_hours: string;
+  vehicle_types?: string;
   is_active: boolean;
+  is_demo?: boolean;
   approval_status: 'approved' | 'pending' | 'suspended';
   total_slots: number;
   available_slots: number;
   available_ev_slots?: number;
   distance_km?: number;
+  is_saved?: boolean;
   created_at: string;
   updated_at: string;
 }
@@ -81,6 +85,17 @@ export interface Booking {
   updated_at: string;
 }
 
+export interface AppNotification {
+  id: string;
+  user_id: string;
+  title: string;
+  message: string;
+  type: 'booking_created' | 'booking_confirmed' | 'booking_cancelled' | 'payment_update' | 'facility_status';
+  booking_id: string;
+  is_read: boolean;
+  created_at: string;
+}
+
 export interface RevenuePoint {
   date: string;
   amount: number;
@@ -107,6 +122,7 @@ export interface OwnerDashboardData {
     activeBookings: number;
     totalBookings: number;
     totalEarnings: number;
+    unreadNotifications?: number;
   };
   revenueSeries: RevenuePoint[];
   locations: ParkingLocation[];
@@ -123,6 +139,13 @@ export interface AdminOverviewData {
     confirmedBookings: number;
     grossRevenue: number;
     platformFees: number;
+  };
+  statusCounts?: {
+    confirmed: number;
+    active: number;
+    pending_payment: number;
+    completed: number;
+    cancelled: number;
   };
   revenueSeries: RevenuePoint[];
   locationRevenue: Array<{ name: string; amount: number }>;
