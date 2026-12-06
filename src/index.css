@@ -74,16 +74,42 @@
   background-color: #f28c28;
   color: #093c2d;
   font-weight: 700;
-  transition: background-color 160ms cubic-bezier(0.16, 1, 0.3, 1), transform 160ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms ease;
+  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1), transform 180ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 220ms ease;
 }
 
 .tangerine-cta:hover {
   background-color: #f79e44;
+  transform: translateY(-1px);
   box-shadow: 0 10px 24px -10px rgba(242, 140, 40, 0.65);
 }
 
 .tangerine-cta:active {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(0.98);
+}
+
+.white-card {
+  transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 240ms ease, border-color 200ms ease;
+}
+
+.card-hover-lift:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 22px 44px -22px rgba(9, 60, 45, 0.32);
+}
+
+.btn-micro {
+  transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), background-color 180ms ease, border-color 180ms ease, color 180ms ease, box-shadow 200ms ease;
+}
+
+.btn-micro:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.input-micro {
+  transition: border-color 180ms ease, box-shadow 200ms ease, background-color 180ms ease;
+}
+
+.input-micro:focus {
+  box-shadow: 0 0 0 3px rgba(242, 140, 40, 0.28);
 }
 
 .perspective-stage {
@@ -127,6 +153,26 @@
     }
   }
 
+  @keyframes shimmerSlide {
+    0% {
+      background-position: -200% 0;
+    }
+    100% {
+      background-position: 200% 0;
+    }
+  }
+
+  @keyframes pulseRing {
+    0%, 100% {
+      transform: scale(1);
+      opacity: 1;
+    }
+    50% {
+      transform: scale(1.12);
+      opacity: 0.85;
+    }
+  }
+
   .animate-float-slow {
     animation: floatSlow 5.5s ease-in-out infinite;
   }
@@ -138,6 +184,16 @@
   .animate-sweep-beam {
     animation: sweepBeam 4.5s ease-in-out infinite;
   }
+
+  .skeleton-shimmer {
+    background: linear-gradient(90deg, #e5efe9 25%, #f2f7f5 50%, #e5efe9 75%);
+    background-size: 200% 100%;
+    animation: shimmerSlide 1.6s ease-in-out infinite;
+  }
+
+  .animate-badge-pulse {
+    animation: pulseRing 2.6s ease-in-out infinite;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -146,8 +202,16 @@
   }
   .animate-float-slow,
   .animate-float-card,
-  .animate-sweep-beam {
+  .animate-sweep-beam,
+  .skeleton-shimmer,
+  .animate-badge-pulse {
     animation: none !important;
+  }
+  .tangerine-cta:hover,
+  .tangerine-cta:active,
+  .card-hover-lift:hover,
+  .btn-micro:active:not(:disabled) {
+    transform: none !important;
   }
 }
 

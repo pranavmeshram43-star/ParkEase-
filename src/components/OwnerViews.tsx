@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   Plus,
   Trash2,
@@ -17,6 +18,7 @@ import {
   RefreshCw,
   Images,
   Building2,
+  Loader2,
 } from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api';
 import { ParkingMap } from './ParkingMap';
@@ -83,6 +85,7 @@ export function OwnerViews({
   onRefreshNotifications,
   onUserUpdated,
 }: OwnerViewsProps) {
+  const prefersReduced = useReducedMotion();
   const [data, setData] = useState<OwnerDashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -141,9 +144,11 @@ export function OwnerViews({
     }
   }
 
-  async function loadDashboard() {
-    setLoading(true);
-    setError('');
+  async function loadDashboard(silent = false) {
+    if (!silent) {
+      setLoading(true);
+      setError('');
+    }
     try {
       const res = await apiFetch<OwnerDashboardData>('/api/owner/dashboard');
       setData(res);
@@ -153,10 +158,14 @@ export function OwnerViews({
       }
       return res;
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : 'Unable to load owner dashboard.');
+      if (!silent) {
+        setError(err instanceof ApiError ? err.message : 'Unable to load owner dashboard.');
+      }
       return null;
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }
 
@@ -173,8 +182,16 @@ export function OwnerViews({
       }
     });
     onRefreshNotifications();
+
+    const timer = window.setInterval(() => {
+      if (!active) return;
+      loadDashboard(true);
+      onRefreshNotifications();
+    }, 15000);
+
     return () => {
       active = false;
+      window.clearInterval(timer);
     };
   }, [activeSection]);
 
@@ -418,13 +435,16 @@ export function OwnerViews({
   if (loading && !data) {
     return (
       <div className="space-y-4">
-        <div className="h-28 rounded-2xl bg-[#0F5C45] animate-pulse" />
+        <div className="h-28 rounded-2xl bg-[#0F5C45]/90 border border-[#0F5C45]/20 p-6 flex flex-col justify-center gap-2">
+          <div className="h-3 w-40 rounded bg-[#FFFFFF]/20 skeleton-shimmer opacity-35" />
+          <div className="h-6 w-64 rounded bg-[#FFFFFF]/25 skeleton-shimmer opacity-40" />
+        </div>
         <div className="grid grid-cols-1 sm:grid-cols-5 gap-4">
           {Array.from({ length: 5 }).map((_, i) => (
-            <div key={i} className="h-24 rounded-2xl bg-[#F2F7F5] border border-[#0F5C45]/12 animate-pulse" />
+            <div key={i} className="h-24 rounded-2xl skeleton-shimmer border border-[#0F5C45]/12" />
           ))}
         </div>
-        <div className="h-64 rounded-2xl bg-[#F2F7F5] border border-[#0F5C45]/12 animate-pulse" />
+        <div className="h-64 rounded-2xl skeleton-shimmer border border-[#0F5C45]/12" />
       </div>
     );
   }
@@ -442,7 +462,7 @@ export function OwnerViews({
 
   const unreadNotifs = notifications.filter((n) => !n.is_read).length;
   const inputCls =
-    'w-full rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] px-3.5 py-2 text-sm text-[#093C2D] placeholder:text-[#093C2D]/45 focus:border-[#0F5C45] focus:ring-2 focus:ring-[#F28C28] focus:outline-none';
+    'input-micro w-full rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] px-3.5 py-2 text-sm text-[#093C2D] placeholder:text-[#093C2D]/45 focus:border-[#0F5C45] focus:ring-2 focus:ring-[#F28C28] focus:outline-none';
 
   const renderSlotManagerPanel = (allowClose: boolean) => {
     if (!managingLoc) return null;
@@ -524,14 +544,19 @@ export function OwnerViews({
           <button
             type="submit"
             disabled={creatingSlot}
-            className="rounded-xl tangerine-cta px-3 py-2 text-xs disabled:opacity-60 whitespace-nowrap cursor-pointer"
+            className="btn-micro inline-flex items-center justify-center gap-1.5 rounded-xl tangerine-cta px-3 py-2 text-xs disabled:opacity-60 whitespace-nowrap cursor-pointer"
           >
-            {creatingSlot ? 'Adding...' : 'Add Bay'}
+            {creatingSlot && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{creatingSlot ? 'Adding...' : 'Add Bay'}</span>
           </button>
         </form>
 
         {slotsLoading ? (
-          <div className="py-6 text-center text-xs text-[#093C2D]/70">Loading bays...</div>
+          <div className="space-y-2 py-2">
+            {Array.from({ length: 3 }).map((_, idx) => (
+              <div key={idx} className="h-10 rounded-xl skeleton-shimmer" />
+            ))}
+          </div>
         ) : slots.length === 0 ? (
           <div className="py-6 text-center text-xs text-[#093C2D]/70">
             No parking bays configured for this facility yet. Use the form above to add bays.
@@ -621,25 +646,38 @@ export function OwnerViews({
 
   return (
     <div className="space-y-6">
-      {error && (
-        <div className="flex items-center justify-between gap-2 rounded-xl border border-[#F28C28] bg-[#093C2D] px-4 py-3 text-xs text-[#FFFFFF]">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 shrink-0 text-[#F28C28]" />
-            <span>{error}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setError('')}
-            aria-label="Dismiss error"
-            className="text-[#FFFFFF]/75 hover:text-[#FFFFFF] cursor-pointer"
+      <AnimatePresence>
+        {error && (
+          <motion.div
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            className="flex items-center justify-between gap-2 rounded-xl border border-[#F28C28] bg-[#093C2D] px-4 py-3 text-xs text-[#FFFFFF]"
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+            <div className="flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 shrink-0 text-[#F28C28]" />
+              <span>{error}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setError('')}
+              aria-label="Dismiss error"
+              className="btn-micro text-[#FFFFFF]/75 hover:text-[#FFFFFF] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {activeSection === 'owner-dashboard' && (
-        <>
+        <motion.div
+          key="owner-dashboard"
+          initial={prefersReduced ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+          className="space-y-6"
+        >
           {/* Emerald Executive Operator Console Header */}
           <div className="emerald-surface rounded-2xl p-6 sm:p-7 text-[#FFFFFF] flex flex-wrap items-center justify-between gap-4">
             <div className="space-y-1">
@@ -664,9 +702,9 @@ export function OwnerViews({
                   loadDashboard();
                   onRefreshNotifications();
                 }}
-                className="inline-flex items-center gap-1.5 rounded-xl tangerine-cta px-4 py-2 text-xs cursor-pointer"
+                className="btn-micro inline-flex items-center gap-1.5 rounded-xl tangerine-cta px-4 py-2 text-xs cursor-pointer"
               >
-                <RefreshCw className="w-3.5 h-3.5" />
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
                 <span>Refresh Live Data</span>
               </button>
             </div>
@@ -674,14 +712,24 @@ export function OwnerViews({
 
           {/* 5 KPI Summary Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-            <div className="white-card rounded-2xl p-4">
+            <motion.div
+              initial={prefersReduced ? false : { opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, delay: 0.03 }}
+              className="white-card card-hover-lift rounded-2xl p-4"
+            >
               <div className="text-xs text-[#093C2D]/70 font-medium">Total Facilities</div>
               <div className="text-2xl font-bold font-mono tabular-nums text-[#093C2D] mt-1">
                 {stats.totalLocations}
               </div>
               <div className="text-[11px] text-[#0F5C45] mt-1">Nagpur portfolio</div>
-            </div>
-            <div className="white-card rounded-2xl p-4">
+            </motion.div>
+            <motion.div
+              initial={prefersReduced ? false : { opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, delay: 0.06 }}
+              className="white-card card-hover-lift rounded-2xl p-4"
+            >
               <div className="text-xs text-[#093C2D]/70 font-medium">Total Slots</div>
               <div className="text-2xl font-bold font-mono tabular-nums text-[#093C2D] mt-1">
                 {stats.totalSlots}
@@ -689,15 +737,25 @@ export function OwnerViews({
               <div className="text-[11px] text-[#0F5C45] mt-1 font-mono tabular-nums">
                 {stats.occupancyRate}% occupied
               </div>
-            </div>
-            <div className="white-card rounded-2xl p-4">
+            </motion.div>
+            <motion.div
+              initial={prefersReduced ? false : { opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, delay: 0.09 }}
+              className="white-card card-hover-lift rounded-2xl p-4"
+            >
               <div className="text-xs text-[#093C2D]/70 font-medium">Available Slots</div>
               <div className="text-2xl font-bold font-mono tabular-nums text-[#0F5C45] mt-1">
                 {stats.availableSlots}
               </div>
               <div className="text-[11px] text-[#093C2D]/70 mt-1">Open for reservation</div>
-            </div>
-            <div className="white-card rounded-2xl p-4">
+            </motion.div>
+            <motion.div
+              initial={prefersReduced ? false : { opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, delay: 0.12 }}
+              className="white-card card-hover-lift rounded-2xl p-4"
+            >
               <div className="text-xs text-[#093C2D]/70 font-medium">Active Bookings</div>
               <div className="text-2xl font-bold font-mono tabular-nums text-[#093C2D] mt-1">
                 {stats.activeBookings}
@@ -705,8 +763,13 @@ export function OwnerViews({
               <div className="text-[11px] text-[#0F5C45] mt-1 font-mono tabular-nums">
                 {stats.totalBookings} total records
               </div>
-            </div>
-            <div className="rounded-2xl bg-[#F28C28] border border-[#093C2D]/15 p-4 text-[#093C2D] shadow-md">
+            </motion.div>
+            <motion.div
+              initial={prefersReduced ? false : { opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.32, delay: 0.15 }}
+              className="card-hover-lift rounded-2xl bg-[#F28C28] border border-[#093C2D]/15 p-4 text-[#093C2D] shadow-md transition-transform"
+            >
               <div className="text-xs font-bold text-[#093C2D]/85">Settled Earnings</div>
               <div className="text-2xl font-bold font-mono tabular-nums text-[#093C2D] mt-1">
                 ₹{stats.totalEarnings.toFixed(0)}
@@ -714,7 +777,7 @@ export function OwnerViews({
               <div className="text-[11px] font-mono font-semibold tabular-nums text-[#093C2D]/85 mt-1">
                 {unreadNotifs} unread alert{unreadNotifs === 1 ? '' : 's'}
               </div>
-            </div>
+            </motion.div>
           </div>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
@@ -726,7 +789,7 @@ export function OwnerViews({
               />
             </div>
 
-            <div className="lg:col-span-5 white-card rounded-2xl p-5 flex flex-col justify-between gap-4">
+            <div className="lg:col-span-5 white-card card-hover-lift rounded-2xl p-5 flex flex-col justify-between gap-4">
               <div className="flex items-center justify-between border-b border-[#0F5C45]/12 pb-3">
                 <div className="flex items-center gap-2">
                   <Bell className="w-4 h-4 text-[#0F5C45]" />
@@ -806,7 +869,7 @@ export function OwnerViews({
                           <button
                             type="button"
                             onClick={() => setSelectedBooking(b)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#0F5C45]/25 bg-[#F2F7F5] px-2.5 py-1 text-[11px] font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer"
+                            className="btn-micro inline-flex items-center gap-1 rounded-lg border border-[#0F5C45]/25 bg-[#F2F7F5] px-2.5 py-1 text-[11px] font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer"
                           >
                             <Eye className="w-3 h-3" />
                             <span>View</span>
@@ -819,11 +882,17 @@ export function OwnerViews({
               </div>
             )}
           </div>
-        </>
+        </motion.div>
       )}
 
       {activeSection === 'owner-locations' && (
-        <>
+        <motion.div
+          key="owner-locations"
+          initial={prefersReduced ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+          className="space-y-6"
+        >
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h1 className="font-display text-2xl font-semibold text-[#093C2D]">
@@ -836,15 +905,23 @@ export function OwnerViews({
             <button
               type="button"
               onClick={() => setShowAddLocation((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl tangerine-cta px-4 py-2.5 text-xs whitespace-nowrap cursor-pointer"
+              className="btn-micro inline-flex items-center gap-1.5 rounded-xl tangerine-cta px-4 py-2.5 text-xs whitespace-nowrap cursor-pointer"
             >
-              <Plus className="w-4 h-4" />
+              <Plus className={`w-4 h-4 transition-transform duration-200 ${showAddLocation ? 'rotate-45' : ''}`} />
               <span>{showAddLocation ? 'Close Form' : 'Add Nagpur Parking Location'}</span>
             </button>
           </div>
 
-          {showAddLocation && (
-            <form onSubmit={handleCreateLocation} className="white-card rounded-2xl p-6 space-y-5">
+          <AnimatePresence>
+            {showAddLocation && (
+              <motion.form
+                initial={prefersReduced ? false : { opacity: 0, y: -10 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReduced ? undefined : { opacity: 0, y: -10 }}
+                transition={{ duration: 0.24 }}
+                onSubmit={handleCreateLocation}
+                className="white-card rounded-2xl p-6 space-y-5"
+              >
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#0F5C45]/12 pb-3">
                 <h2 className="font-display text-lg font-semibold text-[#093C2D]">
                   Register New Nagpur Parking Facility
@@ -1125,20 +1202,22 @@ export function OwnerViews({
                 <button
                   type="button"
                   onClick={() => setShowAddLocation(false)}
-                  className="rounded-xl border border-[#0F5C45]/25 bg-[#F2F7F5] px-4 py-2 text-xs font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer"
+                  className="btn-micro rounded-xl border border-[#0F5C45]/25 bg-[#F2F7F5] px-4 py-2 text-xs font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={creatingLoc || uploadingDraftPhoto}
-                  className="rounded-xl tangerine-cta px-5 py-2 text-xs disabled:opacity-60 cursor-pointer"
+                  className="btn-micro inline-flex items-center gap-1.5 rounded-xl tangerine-cta px-5 py-2 text-xs disabled:opacity-60 cursor-pointer"
                 >
-                  {creatingLoc ? 'Publishing...' : 'Create Parking Location'}
+                  {creatingLoc && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  <span>{creatingLoc ? 'Publishing...' : 'Create Parking Location'}</span>
                 </button>
               </div>
-            </form>
-          )}
+            </motion.form>
+            )}
+          </AnimatePresence>
 
           {/* Owned Locations Grid with Multi-Photo Gallery, Add/Replace/Delete */}
           {!data || data.locations.length === 0 ? (
@@ -1151,20 +1230,27 @@ export function OwnerViews({
               <button
                 type="button"
                 onClick={() => setShowAddLocation(true)}
-                className="rounded-xl tangerine-cta px-4 py-2 text-xs cursor-pointer"
+                className="btn-micro rounded-xl tangerine-cta px-4 py-2 text-xs cursor-pointer"
               >
                 Add First Nagpur Location
               </button>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-              {data.locations.map((loc) => {
+              {data.locations.map((loc, idx) => {
                 const isBusy = photoBusyLocId === loc.id;
                 const isDragging = dragLocId === loc.id;
                 const photos = getLocationPhotos(loc);
 
                 return (
-                  <div key={loc.id} className="white-card rounded-2xl overflow-hidden flex flex-col">
+                  <motion.div
+                    key={loc.id}
+                    initial={prefersReduced ? false : { opacity: 0, y: 14 }}
+                    whileInView={{ opacity: 1, y: 0 }}
+                    viewport={{ once: true, amount: 0.08 }}
+                    transition={{ duration: 0.32, delay: (idx % 4) * 0.05 }}
+                    className="group white-card card-hover-lift rounded-2xl overflow-hidden flex flex-col"
+                  >
                     {/* Cover Photo + Multi-Upload Drop Zone */}
                     <div
                       onDragOver={(e: DragEvent<HTMLDivElement>) => {
@@ -1177,12 +1263,16 @@ export function OwnerViews({
                         setDragLocId(null);
                         if (e.dataTransfer.files) handleLocationPhotoUpload(loc.id, e.dataTransfer.files);
                       }}
-                      className={`relative h-48 bg-[#093C2D] border-b transition-colors ${
+                      className={`relative h-48 bg-[#093C2D] overflow-hidden border-b transition-colors ${
                         isDragging ? 'border-[#F28C28] ring-2 ring-[#F28C28]' : 'border-[#0F5C45]/12'
                       }`}
                     >
                       {photos.length > 0 ? (
-                        <img src={photos[0]} alt={loc.name} className="w-full h-full object-cover" />
+                        <img
+                          src={photos[0]}
+                          alt={loc.name}
+                          className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                        />
                       ) : (
                         <div className="w-full h-full flex flex-col items-center justify-center bg-[#093C2D] text-[#FFFFFF]">
                           <ImageOff className="w-7 h-7 text-[#F28C28]/80 mb-1.5" />
@@ -1325,14 +1415,14 @@ export function OwnerViews({
                           <button
                             type="button"
                             onClick={() => loadLocationSlots(loc)}
-                            className="rounded-lg tangerine-cta px-3 py-1.5 text-xs whitespace-nowrap cursor-pointer"
+                            className="btn-micro rounded-lg tangerine-cta px-3 py-1.5 text-xs whitespace-nowrap cursor-pointer"
                           >
                             Manage Bays
                           </button>
                           <button
                             type="button"
                             onClick={() => handleToggleLocationActive(loc)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#0F5C45]/25 bg-[#F2F7F5] px-3 py-1.5 text-xs font-semibold text-[#0F5C45] hover:border-[#0F5C45] whitespace-nowrap cursor-pointer"
+                            className="btn-micro inline-flex items-center gap-1 rounded-lg border border-[#0F5C45]/25 bg-[#F2F7F5] px-3 py-1.5 text-xs font-semibold text-[#0F5C45] hover:border-[#0F5C45] whitespace-nowrap cursor-pointer"
                           >
                             <Power className="w-3.5 h-3.5" />
                             <span>{loc.is_active ? 'Pause' : 'Activate'}</span>
@@ -1341,25 +1431,31 @@ export function OwnerViews({
                         <button
                           type="button"
                           onClick={() => handleDeleteLocation(loc)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-[#F28C28]/50 bg-[#FEF3E6] px-2.5 py-1.5 text-xs font-semibold text-[#093C2D] hover:border-[#093C2D] whitespace-nowrap cursor-pointer"
+                          className="btn-micro inline-flex items-center gap-1 rounded-lg border border-[#F28C28]/50 bg-[#FEF3E6] px-2.5 py-1.5 text-xs font-semibold text-[#093C2D] hover:border-[#093C2D] whitespace-nowrap cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                           <span>Delete</span>
                         </button>
                       </div>
                     </div>
-                  </div>
+                  </motion.div>
                 );
               })}
             </div>
           )}
 
           {renderSlotManagerPanel(true)}
-        </>
+        </motion.div>
       )}
 
       {activeSection === 'owner-slots' && (
-        <div className="space-y-5">
+        <motion.div
+          key="owner-slots"
+          initial={prefersReduced ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+          className="space-y-5"
+        >
           <div className="flex flex-wrap items-center justify-between gap-4">
             <div>
               <h1 className="font-display text-2xl font-semibold text-[#093C2D]">Manage Parking Slots</h1>
@@ -1399,11 +1495,17 @@ export function OwnerViews({
           ) : (
             renderSlotManagerPanel(false)
           )}
-        </div>
+        </motion.div>
       )}
 
       {activeSection === 'owner-bookings' && (
-        <div className="space-y-4">
+        <motion.div
+          key="owner-bookings"
+          initial={prefersReduced ? false : { opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+          className="space-y-4"
+        >
           <div>
             <h1 className="font-display text-2xl font-semibold text-[#093C2D]">Facility Bookings &amp; Earnings</h1>
             <p className="text-xs text-[#093C2D]/70 mt-0.5">
@@ -1433,7 +1535,7 @@ export function OwnerViews({
                   </thead>
                   <tbody className="divide-y divide-[#0F5C45]/10 text-xs">
                     {data.bookings.map((b) => (
-                      <tr key={b.id} className="hover:bg-[#F2F7F5]/65">
+                      <tr key={b.id} className="hover:bg-[#F2F7F5]/65 transition-colors">
                         <td className="py-3 px-4 font-mono font-bold text-[#0F5C45]">{b.booking_ref}</td>
                         <td className="py-3 px-4">
                           <div className="text-[#093C2D] font-semibold">{b.customer_name}</div>
@@ -1460,7 +1562,7 @@ export function OwnerViews({
                           <button
                             type="button"
                             onClick={() => setSelectedBooking(b)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#0F5C45]/25 bg-[#F2F7F5] px-2.5 py-1 text-[11px] font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer"
+                            className="btn-micro inline-flex items-center gap-1 rounded-lg border border-[#0F5C45]/25 bg-[#F2F7F5] px-2.5 py-1 text-[11px] font-semibold text-[#0F5C45] hover:border-[#0F5C45] cursor-pointer"
                           >
                             <Eye className="w-3 h-3" />
                             <span>Details</span>
@@ -1473,7 +1575,7 @@ export function OwnerViews({
               </div>
             )}
           </div>
-        </div>
+        </motion.div>
       )}
 
       {activeSection === 'owner-notifications' && (
@@ -1481,56 +1583,70 @@ export function OwnerViews({
       )}
 
       {/* Owner Booking Detail Modal */}
-      {selectedBooking && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#093C2D]/75 backdrop-blur-xs p-4">
-          <div className="white-card rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl">
-            <div className="px-6 py-4 border-b border-[#FFFFFF]/15 bg-[#0F5C45] text-[#FFFFFF] flex items-center justify-between">
-              <div>
-                <h3 className="font-display text-base font-semibold text-[#FFFFFF]">
-                  Booking Details · {selectedBooking.booking_ref}
-                </h3>
-                <p className="text-xs text-[#F28C28] mt-0.5">{selectedBooking.location_name}</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedBooking(null)}
-                className="p-1.5 rounded-lg text-[#FFFFFF]/80 hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/10 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-6 space-y-2.5 text-xs bg-[#FFFFFF]">
-              {[
-                ['Customer Name', selectedBooking.customer_name || 'Verified Driver'],
-                ['Customer Email', selectedBooking.customer_email || '—'],
-                ['Vehicle Plate', selectedBooking.vehicle_plate],
-                ['Parking Bay', `${selectedBooking.slot_code} (${selectedBooking.slot_type || 'standard'})`],
-                ['Arrival', new Date(selectedBooking.start_time).toLocaleString('en-IN')],
-                ['Departure', new Date(selectedBooking.end_time).toLocaleString('en-IN')],
-                ['Duration', `${selectedBooking.hours} hrs`],
-                ['Base Earnings', `₹${selectedBooking.base_amount.toFixed(2)}`],
-                ['Platform & GST Fee', `₹${selectedBooking.service_fee.toFixed(2)}`],
-                ['Gross Paid', `₹${selectedBooking.total_amount.toFixed(2)}`],
-                ['Transaction ID', selectedBooking.transaction_id || 'Pending'],
-              ].map(([label, val]) => (
-                <div key={label} className="flex items-center justify-between py-2 border-b border-[#0F5C45]/10">
-                  <span className="text-[#093C2D]/70">{label}</span>
-                  <span className="font-mono text-[#093C2D] font-semibold text-right">{val}</span>
+      <AnimatePresence>
+        {selectedBooking && (
+          <motion.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.2 }}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[#093C2D]/75 backdrop-blur-xs p-4"
+          >
+            <motion.div
+              initial={prefersReduced ? false : { opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={prefersReduced ? { opacity: 0 } : { opacity: 0, scale: 0.96, y: 10 }}
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+              className="white-card rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl"
+            >
+              <div className="px-6 py-4 border-b border-[#FFFFFF]/15 bg-[#0F5C45] text-[#FFFFFF] flex items-center justify-between">
+                <div>
+                  <h3 className="font-display text-base font-semibold text-[#FFFFFF]">
+                    Booking Details · {selectedBooking.booking_ref}
+                  </h3>
+                  <p className="text-xs text-[#F28C28] mt-0.5">{selectedBooking.location_name}</p>
                 </div>
-              ))}
-            </div>
-            <div className="px-6 py-3.5 border-t border-[#0F5C45]/12 flex justify-end bg-[#F2F7F5]">
-              <button
-                type="button"
-                onClick={() => setSelectedBooking(null)}
-                className="rounded-xl tangerine-cta px-4 py-2 text-xs cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedBooking(null)}
+                  className="btn-micro p-1.5 rounded-lg text-[#FFFFFF]/80 hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="p-6 space-y-2.5 text-xs bg-[#FFFFFF]">
+                {[
+                  ['Customer Name', selectedBooking.customer_name || 'Verified Driver'],
+                  ['Customer Email', selectedBooking.customer_email || '—'],
+                  ['Vehicle Plate', selectedBooking.vehicle_plate],
+                  ['Parking Bay', `${selectedBooking.slot_code} (${selectedBooking.slot_type || 'standard'})`],
+                  ['Arrival', new Date(selectedBooking.start_time).toLocaleString('en-IN')],
+                  ['Departure', new Date(selectedBooking.end_time).toLocaleString('en-IN')],
+                  ['Duration', `${selectedBooking.hours} hrs`],
+                  ['Base Earnings', `₹${selectedBooking.base_amount.toFixed(2)}`],
+                  ['Platform & GST Fee', `₹${selectedBooking.service_fee.toFixed(2)}`],
+                  ['Gross Paid', `₹${selectedBooking.total_amount.toFixed(2)}`],
+                  ['Transaction ID', selectedBooking.transaction_id || 'Pending'],
+                ].map(([label, val]) => (
+                  <div key={label} className="flex items-center justify-between py-2 border-b border-[#0F5C45]/10">
+                    <span className="text-[#093C2D]/70">{label}</span>
+                    <span className="font-mono text-[#093C2D] font-semibold text-right">{val}</span>
+                  </div>
+                ))}
+              </div>
+              <div className="px-6 py-3.5 border-t border-[#0F5C45]/12 flex justify-end bg-[#F2F7F5]">
+                <button
+                  type="button"
+                  onClick={() => setSelectedBooking(null)}
+                  className="btn-micro rounded-xl tangerine-cta px-4 py-2 text-xs cursor-pointer"
+                >
+                  Close
+                </button>
+              </div>
+            </motion.div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -77,6 +77,19 @@ const DEMO_TESTIMONIALS = [
   },
 ];
 
+const gridContainerVariants = {
+  hidden: { opacity: 0 },
+  visible: {
+    opacity: 1,
+    transition: { staggerChildren: 0.07 },
+  },
+};
+
+const cardRevealVariants = {
+  hidden: { opacity: 0, y: 18 },
+  visible: { opacity: 1, y: 0, transition: { duration: 0.4, ease: [0.16, 1, 0.3, 1] as const } },
+};
+
 export function PopularNagpurHubs({
   locations,
   onSelectHub,
@@ -109,7 +122,13 @@ export function PopularNagpurHubs({
         </p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+      <motion.div
+        variants={gridContainerVariants}
+        initial={prefersReduced ? false : 'hidden'}
+        whileInView="visible"
+        viewport={{ once: true, margin: '-60px' }}
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4"
+      >
         {POPULAR_HUBS.map((hub) => {
           const matched = safeLocations.filter((l) =>
             `${l.name} ${l.address} ${l.description}`.toLowerCase().includes(hub.query.toLowerCase()),
@@ -119,18 +138,21 @@ export function PopularNagpurHubs({
             matched.length > 0 ? Math.min(...matched.map((l) => Number(l.price_per_hour || 40))) : 35;
 
           return (
-            <button
+            <motion.button
               key={hub.query}
               type="button"
+              variants={cardRevealVariants}
+              whileHover={prefersReduced ? undefined : { y: -4 }}
+              whileTap={prefersReduced ? undefined : { scale: 0.985 }}
               onClick={() => onSelectHub(hub.query)}
-              className="group white-card rounded-2xl p-5 text-left hover:border-[#0F5C45] hover:bg-[#F2F7F5] transition-all duration-200 hover:-translate-y-0.5 cursor-pointer"
+              className="group white-card card-hover-lift rounded-2xl p-5 text-left hover:border-[#0F5C45] hover:bg-[#F2F7F5] cursor-pointer"
             >
               <div className="flex items-start justify-between gap-3">
                 <div>
                   <div className="text-[11px] font-mono font-semibold text-[#0F5C45]">{hub.zone}</div>
                   <h3 className="font-display text-base font-semibold text-[#093C2D] mt-0.5">{hub.name}</h3>
                 </div>
-                <span className="w-8 h-8 rounded-lg bg-[#F28C28] text-[#093C2D] flex items-center justify-center shrink-0 transition-transform group-hover:translate-x-0.5">
+                <span className="w-8 h-8 rounded-lg bg-[#F28C28] text-[#093C2D] flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:translate-x-0.5 group-hover:scale-105">
                   <ArrowRight className="w-4 h-4" />
                 </span>
               </div>
@@ -139,10 +161,10 @@ export function PopularNagpurHubs({
                 <span className="font-bold text-[#0F5C45]">{openCount || 12} open bays</span>
                 <span className="text-[#093C2D]/75">From ₹{Math.round(minPrice)}/hr</span>
               </div>
-            </button>
+            </motion.button>
           );
         })}
-      </div>
+      </motion.div>
     </motion.section>
   );
 }
@@ -152,6 +174,7 @@ interface LowerLandingSectionsProps {
   onSelectHub: (hubQuery: string) => void;
   onFilterByType: (slotType: string) => void;
   onExploreTop: () => void;
+  onAdminPortalClick?: () => void;
 }
 
 export function LandingSections({
@@ -159,6 +182,7 @@ export function LandingSections({
   onSelectHub,
   onFilterByType,
   onExploreTop,
+  onAdminPortalClick,
 }: LowerLandingSectionsProps) {
   const prefersReduced = useReducedMotion();
   const safeLocations = Array.isArray(locations) ? locations : [];
@@ -190,7 +214,13 @@ export function LandingSections({
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <motion.div
+          variants={gridContainerVariants}
+          initial={prefersReduced ? false : 'hidden'}
+          whileInView="visible"
+          viewport={{ once: true, margin: '-60px' }}
+          className="grid grid-cols-1 md:grid-cols-3 gap-5"
+        >
           {[
             {
               step: '01',
@@ -211,20 +241,27 @@ export function LandingSections({
               body: 'Present your instant booking reference at the gate and get notified on confirmations, facility updates, or cancellations.',
             },
           ].map((item) => (
-            <div key={item.step} className="white-card rounded-2xl p-6 space-y-4">
+            <motion.div
+              key={item.step}
+              variants={cardRevealVariants}
+              whileHover={prefersReduced ? undefined : { y: -4 }}
+              className="group white-card card-hover-lift rounded-2xl p-6 space-y-4"
+            >
               <div className="flex items-center justify-between">
-                <div className="w-11 h-11 rounded-xl bg-[#0F5C45] text-[#FFFFFF] flex items-center justify-center">
+                <div className="w-11 h-11 rounded-xl bg-[#0F5C45] text-[#FFFFFF] flex items-center justify-center transition-transform duration-200 group-hover:scale-105">
                   <item.icon className="w-5 h-5 text-[#F28C28]" />
                 </div>
-                <span className="font-mono text-xl font-bold text-[#0F5C45]/30">{item.step}</span>
+                <span className="font-mono text-xl font-bold text-[#0F5C45]/30 transition-colors duration-200 group-hover:text-[#0F5C45]/55">
+                  {item.step}
+                </span>
               </div>
               <div>
                 <h3 className="font-display text-lg font-semibold text-[#093C2D]">{item.title}</h3>
                 <p className="text-xs sm:text-sm text-[#093C2D]/75 mt-1.5 leading-relaxed">{item.body}</p>
               </div>
-            </div>
+            </motion.div>
           ))}
-        </div>
+        </motion.div>
       </motion.section>
 
       {/* Architectural Smart-Parking Highlights with Bespoke Photography */}
@@ -235,11 +272,15 @@ export function LandingSections({
         transition={{ duration: 0.45 }}
         className="grid grid-cols-1 md:grid-cols-2 gap-6"
       >
-        <div className="group relative overflow-hidden rounded-[1.75rem] emerald-surface min-h-[340px] flex flex-col justify-end p-6 sm:p-8">
+        <motion.div
+          whileHover={prefersReduced ? undefined : { y: -3 }}
+          transition={{ duration: 0.25 }}
+          className="group relative overflow-hidden rounded-[1.75rem] emerald-surface min-h-[340px] flex flex-col justify-end p-6 sm:p-8"
+        >
           <img
             src={evShowcaseImg}
             alt="Smart EV charging pavilion with parked cars in dedicated bays"
-            className="absolute inset-0 h-full w-full object-cover opacity-55 transition-transform duration-700 group-hover:scale-[1.03]"
+            className="absolute inset-0 h-full w-full object-cover opacity-55 transition-transform duration-700 ease-out group-hover:scale-[1.05]"
           />
           <div
             aria-hidden="true"
@@ -247,7 +288,7 @@ export function LandingSections({
           />
           <div className="relative z-10 space-y-4">
             <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#F28C28]">
-              <Zap className="w-4 h-4" />
+              <Zap className="w-4 h-4 transition-transform duration-200 group-hover:scale-110" />
               <span>EV Charging Network</span>
             </div>
             <h3 className="font-display text-2xl sm:text-[1.75rem] font-semibold text-[#FFFFFF] leading-snug">
@@ -263,17 +304,21 @@ export function LandingSections({
                 className="inline-flex items-center gap-2 rounded-xl tangerine-cta px-4.5 py-2.5 text-xs cursor-pointer"
               >
                 <span>Filter EV Charging Hubs</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
               </button>
             </div>
           </div>
-        </div>
+        </motion.div>
 
-        <div className="group relative overflow-hidden rounded-[1.75rem] emerald-deep-surface min-h-[340px] flex flex-col justify-end p-6 sm:p-8">
+        <motion.div
+          whileHover={prefersReduced ? undefined : { y: -3 }}
+          transition={{ duration: 0.25 }}
+          className="group relative overflow-hidden rounded-[1.75rem] emerald-deep-surface min-h-[340px] flex flex-col justify-end p-6 sm:p-8"
+        >
           <img
             src={coveredDeckImg}
             alt="Shaded multi-level Indian covered parking deck with SUVs and sedans"
-            className="absolute inset-0 h-full w-full object-cover opacity-55 transition-transform duration-700 group-hover:scale-[1.03]"
+            className="absolute inset-0 h-full w-full object-cover opacity-55 transition-transform duration-700 ease-out group-hover:scale-[1.05]"
           />
           <div
             aria-hidden="true"
@@ -281,7 +326,7 @@ export function LandingSections({
           />
           <div className="relative z-10 space-y-4">
             <div className="inline-flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#F28C28]">
-              <Umbrella className="w-4 h-4" />
+              <Umbrella className="w-4 h-4 transition-transform duration-200 group-hover:scale-110" />
               <span>Weather-Protected Decks</span>
             </div>
             <h3 className="font-display text-2xl sm:text-[1.75rem] font-semibold text-[#FFFFFF] leading-snug">
@@ -294,14 +339,14 @@ export function LandingSections({
               <button
                 type="button"
                 onClick={() => onFilterByType('covered')}
-                className="inline-flex items-center gap-2 rounded-xl bg-[#FFFFFF] text-[#093C2D] px-4.5 py-2.5 text-xs font-bold hover:bg-[#F28C28] transition-colors cursor-pointer"
+                className="btn-micro inline-flex items-center gap-2 rounded-xl bg-[#FFFFFF] text-[#093C2D] px-4.5 py-2.5 text-xs font-bold hover:bg-[#F28C28] cursor-pointer"
               >
                 <span>Filter Covered Facilities</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-0.5" />
               </button>
             </div>
           </div>
-        </div>
+        </motion.div>
       </motion.section>
 
       {/* Features & Benefits */}
@@ -319,7 +364,13 @@ export function LandingSections({
           </h2>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <motion.div
+          variants={gridContainerVariants}
+          initial={prefersReduced ? false : 'hidden'}
+          whileInView="visible"
+          viewport={{ once: true, margin: '-60px' }}
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+        >
           {[
             {
               icon: Lock,
@@ -342,15 +393,20 @@ export function LandingSections({
               desc: 'Clear ₹/hr rates with 30-minute precision and automatic refund tracking on cancellations.',
             },
           ].map((feat) => (
-            <div key={feat.title} className="white-card rounded-2xl p-5 space-y-3">
-              <div className="w-9 h-9 rounded-xl bg-[#0F5C45] text-[#F28C28] flex items-center justify-center">
+            <motion.div
+              key={feat.title}
+              variants={cardRevealVariants}
+              whileHover={prefersReduced ? undefined : { y: -4 }}
+              className="group white-card card-hover-lift rounded-2xl p-5 space-y-3"
+            >
+              <div className="w-9 h-9 rounded-xl bg-[#0F5C45] text-[#F28C28] flex items-center justify-center transition-transform duration-200 group-hover:scale-110">
                 <feat.icon className="w-4 h-4" />
               </div>
               <h3 className="font-display text-base font-semibold text-[#093C2D]">{feat.title}</h3>
               <p className="text-xs text-[#093C2D]/75 leading-relaxed">{feat.desc}</p>
-            </div>
+            </motion.div>
           ))}
-        </div>
+        </motion.div>
       </motion.section>
 
       {/* Commuter Testimonials */}
@@ -373,9 +429,20 @@ export function LandingSections({
           <span className="text-[11px] font-mono font-semibold text-[#0F5C45]">Verified Network Experience</span>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+        <motion.div
+          variants={gridContainerVariants}
+          initial={prefersReduced ? false : 'hidden'}
+          whileInView="visible"
+          viewport={{ once: true, margin: '-60px' }}
+          className="grid grid-cols-1 md:grid-cols-3 gap-5"
+        >
           {DEMO_TESTIMONIALS.map((t) => (
-            <div key={t.name} className="white-card rounded-2xl p-6 flex flex-col justify-between gap-4">
+            <motion.div
+              key={t.name}
+              variants={cardRevealVariants}
+              whileHover={prefersReduced ? undefined : { y: -3 }}
+              className="white-card card-hover-lift rounded-2xl p-6 flex flex-col justify-between gap-4"
+            >
               <div className="space-y-3">
                 <Quote className="w-5 h-5 text-[#F28C28]" />
                 <p className="text-xs sm:text-sm text-[#093C2D]/85 leading-relaxed">&ldquo;{t.quote}&rdquo;</p>
@@ -384,13 +451,19 @@ export function LandingSections({
                 <div className="text-xs font-bold text-[#093C2D]">{t.name}</div>
                 <div className="text-[11px] text-[#0F5C45] mt-0.5">{t.role}</div>
               </div>
-            </div>
+            </motion.div>
           ))}
-        </div>
+        </motion.div>
       </motion.section>
 
       {/* Emerald Architectural Footer (Zero Private Dashboard Links Exposed) */}
-      <footer className="rounded-[2rem] emerald-surface px-6 sm:px-10 py-10">
+      <motion.footer
+        initial={prefersReduced ? false : { opacity: 0, y: 16 }}
+        whileInView={{ opacity: 1, y: 0 }}
+        viewport={{ once: true, margin: '-40px' }}
+        transition={{ duration: 0.45 }}
+        className="rounded-[2rem] emerald-surface px-6 sm:px-10 py-10"
+      >
         <div className="grid grid-cols-1 md:grid-cols-12 gap-8 pb-8">
           <div className="md:col-span-5 space-y-3">
             <div className="flex items-center gap-2.5">
@@ -412,7 +485,7 @@ export function LandingSections({
                   key={hub}
                   type="button"
                   onClick={() => onSelectHub(hub)}
-                  className="text-left hover:text-[#F28C28] transition-colors cursor-pointer"
+                  className="text-left hover:text-[#F28C28] hover:translate-x-0.5 transition-all cursor-pointer"
                 >
                   {hub}
                 </button>
@@ -426,21 +499,21 @@ export function LandingSections({
               <button
                 type="button"
                 onClick={onExploreTop}
-                className="text-left hover:text-[#F28C28] transition-colors cursor-pointer"
+                className="text-left hover:text-[#F28C28] hover:translate-x-0.5 transition-all cursor-pointer"
               >
                 Explore Nagpur Parking
               </button>
               <button
                 type="button"
                 onClick={() => onFilterByType('ev')}
-                className="text-left hover:text-[#F28C28] transition-colors cursor-pointer"
+                className="text-left hover:text-[#F28C28] hover:translate-x-0.5 transition-all cursor-pointer"
               >
                 EV Charging Stations
               </button>
               <button
                 type="button"
                 onClick={() => onFilterByType('covered')}
-                className="text-left hover:text-[#F28C28] transition-colors cursor-pointer"
+                className="text-left hover:text-[#F28C28] hover:translate-x-0.5 transition-all cursor-pointer"
               >
                 Covered Parking Decks
               </button>
@@ -450,9 +523,20 @@ export function LandingSections({
 
         <div className="pt-6 border-t border-[#FFFFFF]/18 flex flex-wrap items-center justify-between gap-3 text-[11px] text-[#FFFFFF]/70">
           <span>&copy; {new Date().getFullYear()} ParkEase Smart Mobility · Nagpur, Maharashtra, India</span>
-          <span className="font-mono">Nagpur Exclusive · OpenStreetMap · Smart Parking Grid</span>
+          <div className="flex flex-wrap items-center gap-4">
+            <span className="font-mono">Nagpur Exclusive · OpenStreetMap · Smart Parking Grid</span>
+            {onAdminPortalClick && (
+              <button
+                type="button"
+                onClick={onAdminPortalClick}
+                className="font-semibold text-[#F28C28] hover:underline cursor-pointer"
+              >
+                Admin Portal
+              </button>
+            )}
+          </div>
         </div>
-      </footer>
+      </motion.footer>
     </div>
   );
 }

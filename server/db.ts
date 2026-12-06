@@ -48,7 +48,7 @@ db.exec(`
     amenities TEXT NOT NULL,
     open_hours TEXT NOT NULL DEFAULT '24/7',
     is_active INTEGER NOT NULL DEFAULT 1,
-    approval_status TEXT NOT NULL DEFAULT 'approved' CHECK(approval_status IN ('approved', 'pending', 'suspended')),
+    approval_status TEXT NOT NULL DEFAULT 'approved' CHECK(approval_status IN ('approved', 'pending', 'rejected', 'suspended')),
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
@@ -135,6 +135,58 @@ if (!locColumns.some((c) => c.name === 'image_urls')) {
   db.exec(
     "UPDATE parking_locations SET image_urls = json_array(image_url) WHERE image_url != '' AND image_urls = '[]'",
   );
+}
+
+// Safe migration to allow 'rejected' in parking_locations.approval_status without touching existing rows
+const locTableMeta = db
+  .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'parking_locations'")
+  .get() as { sql?: string } | undefined;
+if (locTableMeta?.sql && !locTableMeta.sql.includes("'rejected'")) {
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    db.exec(`
+      CREATE TABLE parking_locations_migrated (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL REFERENCES users(id),
+        name TEXT NOT NULL,
+        address TEXT NOT NULL,
+        city TEXT NOT NULL,
+        description TEXT NOT NULL,
+        latitude REAL NOT NULL,
+        longitude REAL NOT NULL,
+        price_per_hour REAL NOT NULL,
+        image_url TEXT NOT NULL,
+        image_urls TEXT NOT NULL DEFAULT '[]',
+        amenities TEXT NOT NULL,
+        open_hours TEXT NOT NULL DEFAULT '24/7',
+        vehicle_types TEXT NOT NULL DEFAULT '2W & 4W',
+        is_active INTEGER NOT NULL DEFAULT 1,
+        approval_status TEXT NOT NULL DEFAULT 'approved' CHECK(approval_status IN ('approved', 'pending', 'rejected', 'suspended')),
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO parking_locations_migrated (
+        id, owner_id, name, address, city, description, latitude, longitude,
+        price_per_hour, image_url, image_urls, amenities, open_hours, vehicle_types,
+        is_active, approval_status, created_at, updated_at
+      )
+      SELECT
+        id, owner_id, name, address, city, description, latitude, longitude,
+        price_per_hour, image_url, COALESCE(image_urls, '[]'), amenities, open_hours,
+        COALESCE(vehicle_types, '2W & 4W'), is_active, approval_status, created_at, updated_at
+      FROM parking_locations;
+      DROP TABLE parking_locations;
+      ALTER TABLE parking_locations_migrated RENAME TO parking_locations;
+      CREATE INDEX IF NOT EXISTS idx_locations_owner ON parking_locations(owner_id);
+    `);
+    db.exec('COMMIT;');
+  } catch (err) {
+    db.exec('ROLLBACK;');
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
 }
 
 // Ensure default platform settings exist

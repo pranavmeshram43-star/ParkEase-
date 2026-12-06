@@ -15,6 +15,13 @@ import {
   type AuthedRequest,
   type UserRole,
 } from './server/auth.ts';
+import {
+  getSmartRecommendations,
+  hasReliableCoordinates,
+  isVehicleCompatible,
+  isWithinNagpurBounds,
+  resolveTimeWindow,
+} from './server/recommendation.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -128,7 +135,7 @@ function parseWindow(startRaw: unknown, endRaw: unknown): { startIso: string; en
     start = new Date(startRaw);
     end = new Date(endRaw);
   } else {
-    start = new Date(now.getTime() + 15 * 60 * 1000);
+    start = new Date(now.getTime());
     start.setSeconds(0, 0);
     end = new Date(start.getTime() + 2 * 60 * 60 * 1000);
   }
@@ -156,6 +163,94 @@ function isSlotBookedInWindow(slotId: string, startIso: string, endIso: string):
     )
     .get(slotId, endIso, startIso);
   return Boolean(conflict);
+}
+
+interface SlotBookingBrief {
+  booking_ref: string;
+  start_time: string;
+  end_time: string;
+  status: string;
+  vehicle_plate: string;
+}
+
+function getSlotWindowStatus(slotId: string, slotStatus: string, startIso: string, endIso: string) {
+  const nowIso = new Date().toISOString();
+  if (slotStatus !== 'available') {
+    return {
+      is_booked_in_window: false,
+      is_occupied_now: false,
+      is_available_in_window: false,
+      display_status: slotStatus,
+      blocking_booking: null as SlotBookingBrief | null,
+      upcoming_booking: null as SlotBookingBrief | null,
+    };
+  }
+
+  const blocking = db
+    .prepare(
+      `SELECT booking_ref, start_time, end_time, status, vehicle_plate
+       FROM bookings
+       WHERE slot_id = ?
+         AND status IN ('pending_payment', 'confirmed', 'active')
+         AND start_time < ?
+         AND end_time > ?
+       ORDER BY start_time ASC
+       LIMIT 1`,
+    )
+    .get(slotId, endIso, startIso) as SlotBookingBrief | undefined;
+
+  const occupiedNow = db
+    .prepare(
+      `SELECT booking_ref, start_time, end_time, status, vehicle_plate
+       FROM bookings
+       WHERE slot_id = ?
+         AND (
+           status = 'active'
+           OR (status IN ('pending_payment', 'confirmed') AND start_time <= ? AND end_time > ?)
+         )
+       ORDER BY start_time ASC
+       LIMIT 1`,
+    )
+    .get(slotId, nowIso, nowIso) as SlotBookingBrief | undefined;
+
+  const upcoming = blocking
+    ? blocking
+    : (db
+        .prepare(
+          `SELECT booking_ref, start_time, end_time, status, vehicle_plate
+           FROM bookings
+           WHERE slot_id = ?
+             AND status IN ('pending_payment', 'confirmed', 'active')
+             AND end_time > ?
+           ORDER BY start_time ASC
+           LIMIT 1`,
+        )
+        .get(slotId, nowIso) as SlotBookingBrief | undefined);
+
+  const isBookedInWindow = Boolean(blocking);
+  const isOccupiedNow = Boolean(occupiedNow);
+  const isAvailableInWindow = !isBookedInWindow;
+
+  let displayStatus: 'available' | 'booked' | 'occupied' = 'available';
+  if (isBookedInWindow) {
+    if (
+      blocking?.status === 'active' ||
+      (isOccupiedNow && occupiedNow?.booking_ref === blocking?.booking_ref)
+    ) {
+      displayStatus = 'occupied';
+    } else {
+      displayStatus = 'booked';
+    }
+  }
+
+  return {
+    is_booked_in_window: isBookedInWindow,
+    is_occupied_now: isOccupiedNow,
+    is_available_in_window: isAvailableInWindow,
+    display_status: displayStatus,
+    blocking_booking: blocking || null,
+    upcoming_booking: upcoming || null,
+  };
 }
 
 function parseImageUrls(row: Record<string, unknown>): string[] {
@@ -203,11 +298,18 @@ function buildLocationWithStats(row: Record<string, unknown>, startIso: string, 
 
   let availableCount = 0;
   let evCount = 0;
+  let coveredCount = 0;
+  let totalCoveredSlots = 0;
+  let bookedCount = 0;
   for (const s of slots) {
-    const busy = s.status !== 'available' || isSlotBookedInWindow(s.id, startIso, endIso);
+    if (s.slot_type === 'covered') totalCoveredSlots += 1;
+    const booked = isSlotBookedInWindow(s.id, startIso, endIso);
+    if (booked) bookedCount += 1;
+    const busy = s.status !== 'available' || booked;
     if (!busy) {
       availableCount += 1;
       if (s.slot_type === 'ev') evCount += 1;
+      if (s.slot_type === 'covered') coveredCount += 1;
     }
   }
 
@@ -219,6 +321,9 @@ function buildLocationWithStats(row: Record<string, unknown>, startIso: string, 
   }
 
   const imageUrls = parseImageUrls(row);
+  const hasCoveredAmenity = amenities.some(
+    (a) => a.toLowerCase().includes('covered') || a.toLowerCase().includes('shade') || a.toLowerCase().includes('canopy'),
+  );
 
   return {
     ...row,
@@ -230,7 +335,12 @@ function buildLocationWithStats(row: Record<string, unknown>, startIso: string, 
     is_demo: row.owner_id === 'usr_partner_metro',
     total_slots: slots.length,
     available_slots: availableCount,
+    booked_slots: bookedCount,
     available_ev_slots: evCount,
+    available_covered_slots: coveredCount,
+    total_covered_slots: totalCoveredSlots,
+    has_ev: evCount > 0,
+    has_covered: coveredCount > 0 || hasCoveredAmenity,
   };
 }
 
@@ -367,7 +477,7 @@ app.post('/api/auth/admin-login', (req: Request, res: Response) => {
     }
     let adminUser = db
       .prepare('SELECT id, name, email, role, phone, vehicle_plate, vehicle_model, status, created_at FROM users WHERE email = ?')
-      .get(email) as { id: string; role: UserRole; status: string } | undefined;
+      .get(email) as { id: string; name: string; role: UserRole; status: string } | undefined;
 
     if (!adminUser) {
       const id = `usr_admin_${crypto.randomUUID().slice(0, 8)}`;
@@ -378,11 +488,22 @@ app.post('/api/auth/admin-login', (req: Request, res: Response) => {
       ).run(id, 'System Administrator', email, now);
       adminUser = db
         .prepare('SELECT id, name, email, role, phone, vehicle_plate, vehicle_model, status, created_at FROM users WHERE id = ?')
-        .get(id) as { id: string; role: UserRole; status: string };
+        .get(id) as { id: string; name: string; role: UserRole; status: string };
     } else if (adminUser.role !== 'admin') {
       res.status(403).json({ error: 'This email belongs to a non-administrator account.' });
       return;
+    } else if (adminUser.status !== 'active') {
+      res.status(403).json({ error: 'Administrator account is suspended.' });
+      return;
     }
+
+    logActivity(
+      { id: adminUser.id, name: adminUser.name || 'System Administrator', role: 'admin' },
+      'ADMIN_LOGIN',
+      'user',
+      adminUser.id,
+      `Administrator signed in via portal (${email}).`,
+    );
 
     const token = signToken(adminUser.id, 'admin');
     res.json({ token, user: adminUser });
@@ -400,6 +521,14 @@ app.post('/api/auth/admin-login', (req: Request, res: Response) => {
     res.status(403).json({ error: 'Administrator account is suspended.' });
     return;
   }
+
+  logActivity(
+    { id: String(row.id), name: String(row.name || 'Administrator'), role: 'admin' },
+    'ADMIN_LOGIN',
+    'user',
+    String(row.id),
+    `Administrator signed in via portal (${email}).`,
+  );
 
   const token = signToken(String(row.id), 'admin');
   const { password_hash: _removed, ...safeUser } = row;
@@ -582,8 +711,12 @@ app.get('/api/locations', optionalAuth, (req: AuthedRequest, res: Response) => {
   const q = cleanString(req.query.q, 100).toLowerCase();
   const city = cleanString(req.query.city, 60).toLowerCase();
   const slotType = cleanString(req.query.slotType, 30).toLowerCase();
-  const vehicleType = cleanString(req.query.vehicleType, 20).toLowerCase();
-  const maxPrice = Number(req.query.maxPrice);
+  const vehicleTypeRaw = cleanString(req.query.vehicleType, 20).toLowerCase() || 'all';
+  const vehicleType = (['all', '2w', '4w'].includes(vehicleTypeRaw) ? vehicleTypeRaw : 'all') as 'all' | '2w' | '4w';
+  const maxPriceRaw = cleanString(req.query.maxPrice ?? req.query.maxBudget, 20);
+  const maxPrice = maxPriceRaw ? Number(maxPriceRaw) : NaN;
+  const evRequired = req.query.evRequired === '1' || req.query.evRequired === 'true';
+  const coveredRequired = req.query.coveredRequired === '1' || req.query.coveredRequired === 'true';
   const nearLat = req.query.nearLat !== undefined ? Number(req.query.nearLat) : NaN;
   const nearLng = req.query.nearLng !== undefined ? Number(req.query.nearLng) : NaN;
   const hasCoords =
@@ -620,32 +753,46 @@ app.get('/api/locations', optionalAuth, (req: AuthedRequest, res: Response) => {
     )
     .all() as Array<Record<string, unknown>>;
 
-  let enriched = rows.map((r) => {
-    const loc = buildLocationWithStats(r, startIso, endIso);
-    loc.is_saved = savedSet.has(String(loc.id));
-    if (hasCoords) {
-      loc.distance_km = haversineKm(nearLat, nearLng, Number(loc.latitude), Number(loc.longitude));
-    }
-    return loc;
-  });
+  let enriched = rows
+    .filter((r) => isWithinNagpurBounds(r.city, r.latitude, r.longitude))
+    .map((r) => {
+      const loc = buildLocationWithStats(r, startIso, endIso);
+      loc.is_saved = savedSet.has(String(loc.id));
+      if (hasCoords) {
+        loc.distance_km = haversineKm(nearLat, nearLng, Number(loc.latitude), Number(loc.longitude));
+      }
+      return loc;
+    });
 
-  if (city && city !== 'nagpur') {
+  if (city && city !== 'nagpur' && city !== 'all') {
     enriched = enriched.filter((loc) => `${loc.name} ${loc.address} ${loc.city}`.toLowerCase().includes(city));
   }
   if (!Number.isNaN(maxPrice) && maxPrice > 0) {
     enriched = enriched.filter((loc) => Number(loc.price_per_hour) <= maxPrice);
   }
-  if (vehicleType && vehicleType !== 'all') {
-    enriched = enriched.filter((loc) => String(loc.vehicle_types || '2W & 4W').toLowerCase().includes(vehicleType));
+  if (vehicleType !== 'all') {
+    enriched = enriched.filter((loc) => isVehicleCompatible(String(loc.vehicle_types || '2W & 4W'), vehicleType));
+  }
+  if (evRequired) {
+    enriched = enriched.filter((loc) => Number(loc.available_ev_slots || 0) > 0);
+  }
+  if (coveredRequired) {
+    enriched = enriched.filter(
+      (loc) =>
+        Number(loc.available_covered_slots || 0) > 0 ||
+        (Number(loc.total_covered_slots || 0) === 0 && Boolean(loc.has_covered) && Number(loc.available_slots || 0) > 0),
+    );
   }
   if (slotType && slotType !== 'all') {
-    const matchingLocationIds = new Set(
-      (
-        db
-          .prepare("SELECT DISTINCT location_id FROM parking_slots WHERE slot_type = ? AND status = 'available'")
-          .all(slotType) as Array<{ location_id: string }>
-      ).map((r) => r.location_id),
-    );
+    const candidateSlots = db
+      .prepare("SELECT id, location_id FROM parking_slots WHERE slot_type = ? AND status = 'available'")
+      .all(slotType) as Array<{ id: string; location_id: string }>;
+    const matchingLocationIds = new Set<string>();
+    for (const cs of candidateSlots) {
+      if (!isSlotBookedInWindow(cs.id, startIso, endIso)) {
+        matchingLocationIds.add(cs.location_id);
+      }
+    }
     enriched = enriched.filter((loc) => matchingLocationIds.has(String(loc.id)));
   }
 
@@ -673,6 +820,95 @@ app.get('/api/locations', optionalAuth, (req: AuthedRequest, res: Response) => {
   res.json({ locations: enriched, fallbackNearby, window: { startTime: startIso, endTime: endIso } });
 });
 
+// ==================== SMART PARKING RECOMMENDATION ENGINE ====================
+app.get('/api/recommendations', optionalAuth, (req: AuthedRequest, res: Response) => {
+  const q = cleanString(req.query.q, 100);
+  const zone = cleanString(req.query.city ?? req.query.zone, 60) || 'all';
+  const rawVehicle = (cleanString(req.query.vehicleType, 20) || 'all').toLowerCase();
+  if (!['all', '2w', '4w'].includes(rawVehicle)) {
+    res.status(400).json({ error: 'Vehicle type must be all, 2w, or 4w.' });
+    return;
+  }
+
+  const maxBudgetRaw = cleanString(req.query.maxBudget ?? req.query.maxPrice, 20);
+  let maxBudget: number | undefined;
+  if (maxBudgetRaw !== '') {
+    const parsedBudget = Number(maxBudgetRaw);
+    if (!Number.isFinite(parsedBudget) || parsedBudget <= 0 || parsedBudget > 50000) {
+      res.status(400).json({ error: 'Maximum budget must be a positive hourly rate up to ₹50,000.' });
+      return;
+    }
+    maxBudget = parsedBudget;
+  }
+
+  const evRaw = cleanString(req.query.evRequired, 10).toLowerCase();
+  const coveredRaw = cleanString(req.query.coveredRequired, 10).toLowerCase();
+  const slotType = cleanString(req.query.slotType, 30).toLowerCase();
+  const evRequired = evRaw === '1' || evRaw === 'true' || slotType === 'ev';
+  const coveredRequired = coveredRaw === '1' || coveredRaw === 'true' || slotType === 'covered';
+
+  const hasLatParam = req.query.nearLat !== undefined && String(req.query.nearLat).trim() !== '';
+  const hasLngParam = req.query.nearLng !== undefined && String(req.query.nearLng).trim() !== '';
+  let nearLat: number | undefined;
+  let nearLng: number | undefined;
+  if (hasLatParam || hasLngParam) {
+    if (!hasLatParam || !hasLngParam || !hasReliableCoordinates(req.query.nearLat, req.query.nearLng)) {
+      res.status(400).json({ error: 'Both nearLat and nearLng must be valid geographic coordinates.' });
+      return;
+    }
+    nearLat = Number(req.query.nearLat);
+    nearLng = Number(req.query.nearLng);
+  }
+
+  const windowRes = resolveTimeWindow({
+    date: req.query.date,
+    startTime: req.query.startTime,
+    endTime: req.query.endTime,
+  });
+  if (windowRes.error) {
+    res.status(400).json({ error: windowRes.error });
+    return;
+  }
+
+  const limitRaw = cleanString(req.query.limit, 10);
+  let limit = 6;
+  if (limitRaw !== '') {
+    const parsedLimit = Number(limitRaw);
+    if (!Number.isInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 100) {
+      res.status(400).json({ error: 'Limit must be an integer between 1 and 100.' });
+      return;
+    }
+    limit = parsedLimit;
+  }
+
+  const savedSet = new Set<string>();
+  if (req.user) {
+    const savedRows = db.prepare('SELECT location_id FROM saved_locations WHERE user_id = ?').all(req.user.id) as Array<{
+      location_id: string;
+    }>;
+    for (const s of savedRows) {
+      savedSet.add(s.location_id);
+    }
+  }
+
+  const result = getSmartRecommendations({
+    query: q,
+    zone,
+    vehicleType: rawVehicle as 'all' | '2w' | '4w',
+    maxBudget,
+    startIso: windowRes.startIso,
+    endIso: windowRes.endIso,
+    evRequired,
+    coveredRequired,
+    nearLat,
+    nearLng,
+    savedIds: savedSet,
+    limit,
+  });
+
+  res.json(result);
+});
+
 app.get('/api/locations/:id', optionalAuth, (req: AuthedRequest, res: Response) => {
   const id = cleanString(req.params.id, 80);
   const window = parseWindow(req.query.startTime, req.query.endTime);
@@ -681,7 +917,7 @@ app.get('/api/locations/:id', optionalAuth, (req: AuthedRequest, res: Response) 
 
   const row = db
     .prepare(
-      `SELECT l.*, u.name AS owner_name
+      `SELECT l.*, u.name AS owner_name, u.email AS owner_email
        FROM parking_locations l
        JOIN users u ON l.owner_id = u.id
        WHERE l.id = ?`,
@@ -705,16 +941,19 @@ app.get('/api/locations/:id', optionalAuth, (req: AuthedRequest, res: Response) 
     .all(id) as Array<Record<string, unknown>>;
 
   const slots = slotsRaw.map((slot) => {
-    const booked = isSlotBookedInWindow(String(slot.id), startIso, endIso);
-    const isAvailable = slot.status === 'available' && !booked;
+    const winStatus = getSlotWindowStatus(String(slot.id), String(slot.status), startIso, endIso);
     return {
       ...slot,
-      is_booked_in_window: booked,
-      is_available_in_window: isAvailable,
+      ...winStatus,
+      blocking_booking: canInspectPrivate ? winStatus.blocking_booking : null,
+      upcoming_booking: canInspectPrivate ? winStatus.upcoming_booking : null,
     };
   });
 
   const location = buildLocationWithStats(row, startIso, endIso);
+  if (!canInspectPrivate) {
+    delete location.owner_email;
+  }
   res.json({ location, slots, window: { startTime: startIso, endTime: endIso } });
 });
 
@@ -1023,15 +1262,13 @@ app.post('/api/bookings/:id/cancel', requireAuth, (req: AuthedRequest, res: Resp
     'booking_cancelled',
     bookingId,
   );
-  if (String(row.customer_id) !== user.id) {
-    createNotification(
-      String(row.customer_id),
-      'Reservation Cancelled',
-      `Your booking ${row.booking_ref} at ${row.location_name} has been cancelled.`,
-      'booking_cancelled',
-      bookingId,
-    );
-  }
+  createNotification(
+    String(row.customer_id),
+    'Reservation Cancelled',
+    `Your booking ${row.booking_ref} at ${row.location_name} (Bay ${row.slot_code}) has been cancelled${nextPaymentStatus === 'refunded' ? ' and your payment was refunded' : ''}.`,
+    'booking_cancelled',
+    bookingId,
+  );
 
   const updated = db
     .prepare(
@@ -1898,13 +2135,22 @@ app.get('/api/admin/overview', requireAuth, requireRole('admin'), (_req: AuthedR
     cancelled: bookings.filter((b) => b.status === 'cancelled').length,
   };
 
+  const activeBookings = statusCounts.confirmed + statusCounts.active + statusCounts.pending_payment;
+
   res.json({
     stats: {
       customersCount: users.filter((u) => u.role === 'customer').length,
       ownersCount: users.filter((u) => u.role === 'owner').length,
+      activeUsersCount: users.filter((u) => u.status === 'active').length,
+      suspendedUsersCount: users.filter((u) => u.status === 'suspended').length,
       locationsCount: locations.length,
+      approvedLocationsCount: locations.filter((l) => l.approval_status === 'approved').length,
+      pendingLocationsCount: locations.filter((l) => l.approval_status === 'pending').length,
+      rejectedLocationsCount: locations.filter((l) => l.approval_status === 'rejected').length,
+      suspendedLocationsCount: locations.filter((l) => l.approval_status === 'suspended').length,
       totalSlots: totalSlotsRow.count,
       totalBookings: bookings.length,
+      activeBookings,
       confirmedBookings: bookings.filter((b) => ['confirmed', 'active', 'completed'].includes(String(b.status))).length,
       grossRevenue: Number(totalRevenue.toFixed(2)),
       platformFees: Number(platformFees.toFixed(2)),
@@ -1995,13 +2241,23 @@ app.patch('/api/admin/locations/:id', requireAuth, requireRole('admin'), (req: A
 
   const approvalStatus =
     req.body?.approval_status !== undefined ? cleanString(req.body.approval_status, 20) : String(existing.approval_status);
-  const isActive = req.body?.is_active !== undefined ? (req.body.is_active ? 1 : 0) : Number(existing.is_active);
-
-  if (!['approved', 'pending', 'suspended'].includes(approvalStatus)) {
+  if (!['approved', 'pending', 'rejected', 'suspended'].includes(approvalStatus)) {
     res.status(400).json({ error: 'Invalid approval status.' });
     return;
   }
 
+  let isActive: number;
+  if (req.body?.is_active !== undefined) {
+    isActive = req.body.is_active ? 1 : 0;
+  } else if (approvalStatus === 'rejected' || approvalStatus === 'suspended') {
+    isActive = 0;
+  } else if (approvalStatus === 'approved') {
+    isActive = 1;
+  } else {
+    isActive = Number(existing.is_active);
+  }
+
+  const reason = cleanString(req.body?.reason, 180);
   const now = new Date().toISOString();
   db.prepare('UPDATE parking_locations SET approval_status = ?, is_active = ?, updated_at = ? WHERE id = ?').run(
     approvalStatus,
@@ -2014,13 +2270,13 @@ app.patch('/api/admin/locations/:id', requireAuth, requireRole('admin'), (req: A
     'ADMIN_LOCATION_GOVERNANCE',
     'location',
     id,
-    `Updated facility "${existing.name}" (approval=${approvalStatus}, active=${Boolean(isActive)}).`,
+    `Updated facility "${existing.name}" (approval=${approvalStatus}, active=${Boolean(isActive)})${reason ? ` · ${reason}` : ''}.`,
   );
 
   createNotification(
     String(existing.owner_id),
     'Facility Status Updated',
-    `Administrator set "${existing.name}" to ${approvalStatus} (${Boolean(isActive) ? 'Active' : 'Paused'}).`,
+    `Administrator set "${existing.name}" to ${approvalStatus} (${Boolean(isActive) ? 'Active' : 'Inactive'})${reason ? `: ${reason}` : '.'}`,
     'facility_status',
     '',
   );
@@ -2039,10 +2295,13 @@ app.patch('/api/admin/locations/:id', requireAuth, requireRole('admin'), (req: A
 app.get('/api/admin/bookings', requireAuth, requireRole('admin'), (_req: AuthedRequest, res: Response) => {
   const rows = db
     .prepare(
-      `SELECT b.*, l.name AS location_name, l.city AS location_city, s.slot_code, s.slot_type,
-              u.name AS customer_name, u.email AS customer_email
+      `SELECT b.*, l.name AS location_name, l.address AS location_address, l.city AS location_city,
+              s.slot_code, s.floor, s.slot_type,
+              u.name AS customer_name, u.email AS customer_email,
+              o.name AS owner_name, o.email AS owner_email
        FROM bookings b
        JOIN parking_locations l ON b.location_id = l.id
+       JOIN users o ON l.owner_id = o.id
        JOIN parking_slots s ON b.slot_id = s.id
        JOIN users u ON b.customer_id = u.id
        ORDER BY b.created_at DESC`,
@@ -2081,15 +2340,39 @@ app.patch('/api/admin/bookings/:id', requireAuth, requireRole('admin'), (req: Au
 
   const updated = db
     .prepare(
-      `SELECT b.*, l.name AS location_name, l.city AS location_city, s.slot_code, s.slot_type,
-              u.name AS customer_name, u.email AS customer_email
+      `SELECT b.*, l.name AS location_name, l.address AS location_address, l.city AS location_city,
+              l.owner_id AS owner_id, s.slot_code, s.floor, s.slot_type,
+              u.name AS customer_name, u.email AS customer_email,
+              o.name AS owner_name, o.email AS owner_email
        FROM bookings b
        JOIN parking_locations l ON b.location_id = l.id
+       JOIN users o ON l.owner_id = o.id
        JOIN parking_slots s ON b.slot_id = s.id
        JOIN users u ON b.customer_id = u.id
        WHERE b.id = ?`,
     )
-    .get(id);
+    .get(id) as Record<string, unknown> | undefined;
+
+  if (updated && (nextStatus === 'cancelled' || nextStatus === 'confirmed')) {
+    const isCancel = nextStatus === 'cancelled';
+    createNotification(
+      String(updated.customer_id),
+      isCancel ? 'Reservation Cancelled' : 'Booking Confirmed',
+      isCancel
+        ? `Your reservation ${updated.booking_ref} at ${updated.location_name} was cancelled by administrator.`
+        : `Your reservation ${updated.booking_ref} at ${updated.location_name} (Bay ${updated.slot_code}) is confirmed.`,
+      isCancel ? 'booking_cancelled' : 'booking_confirmed',
+      id,
+    );
+    createNotification(
+      String(updated.owner_id),
+      isCancel ? 'Booking Cancelled' : 'Booking Confirmed',
+      `Reservation ${updated.booking_ref} for Bay ${updated.slot_code} at ${updated.location_name} is now ${nextStatus}.`,
+      isCancel ? 'booking_cancelled' : 'booking_confirmed',
+      id,
+    );
+  }
+
   res.json({ booking: updated });
 });
 

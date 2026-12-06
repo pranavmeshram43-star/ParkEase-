@@ -1,5 +1,5 @@
 import { useRef, useState, type MouseEvent } from 'react';
-import { motion, useReducedMotion, useScroll, useTransform } from 'motion/react';
+import { motion, useReducedMotion, useScroll, useSpring, useTransform } from 'motion/react';
 import { ArrowRight, MapPin, Zap, ShieldCheck, Car, Building2 } from 'lucide-react';
 import heroGarageImg from '../assets/images/hero_smart_garage_1796477357411.jpg';
 import type { ParkingLocation } from '../types';
@@ -14,13 +14,17 @@ interface Hero3DProps {
 export function Hero3D({ locations, onExploreClick, onQuickHubSelect, onOwnerPortalClick }: Hero3DProps) {
   const prefersReduced = useReducedMotion();
   const stageRef = useRef<HTMLElement | null>(null);
-  const [tilt, setTilt] = useState({ rx: 10, ry: -9 });
+  const [imgLoaded, setImgLoaded] = useState(false);
+
+  const rotateXSpring = useSpring(10, { stiffness: 140, damping: 18 });
+  const rotateYSpring = useSpring(-9, { stiffness: 140, damping: 18 });
 
   const { scrollYProgress } = useScroll({
     target: stageRef,
     offset: ['start start', 'end start'],
   });
   const bgParallaxY = useTransform(scrollYProgress, [0, 1], ['0%', '14%']);
+  const glowParallaxY = useTransform(scrollYProgress, [0, 1], ['0%', '-18%']);
 
   const safeLocations = Array.isArray(locations) ? locations : [];
   const totalBays = safeLocations.reduce((sum, l) => sum + Number(l.total_slots || 0), 0);
@@ -49,22 +53,34 @@ export function Hero3D({ locations, onExploreClick, onQuickHubSelect, onOwnerPor
     const rect = e.currentTarget.getBoundingClientRect();
     const x = (e.clientX - rect.left) / rect.width - 0.5;
     const y = (e.clientY - rect.top) / rect.height - 0.5;
-    setTilt({
-      rx: Number((10 - y * 8).toFixed(2)),
-      ry: Number((-9 + x * 11).toFixed(2)),
-    });
+    rotateXSpring.set(Number((10 - y * 8).toFixed(2)));
+    rotateYSpring.set(Number((-9 + x * 11).toFixed(2)));
   }
 
   function handlePointerLeave() {
-    setTilt({ rx: 10, ry: -9 });
+    rotateXSpring.set(10);
+    rotateYSpring.set(-9);
   }
+
+  const containerVariants = {
+    hidden: { opacity: 0 },
+    visible: {
+      opacity: 1,
+      transition: { staggerChildren: 0.08, delayChildren: 0.04 },
+    },
+  };
+
+  const itemVariants = {
+    hidden: { opacity: 0, y: 14 },
+    visible: { opacity: 1, y: 0, transition: { duration: 0.42, ease: [0.16, 1, 0.3, 1] as const } },
+  };
 
   return (
     <section
       ref={stageRef}
       className="relative overflow-hidden rounded-[2rem] emerald-surface px-6 py-10 sm:px-10 sm:py-14 lg:px-14 lg:py-16"
     >
-      {/* Full-bleed Architectural Smart Garage Photography with Emerald Gradient Scrim */}
+      {/* Full-bleed Architectural Smart Garage Photography with Emerald Gradient Scrim & Parallax */}
       <motion.div
         aria-hidden="true"
         style={prefersReduced ? undefined : { y: bgParallaxY }}
@@ -73,7 +89,8 @@ export function Hero3D({ locations, onExploreClick, onQuickHubSelect, onOwnerPor
         <img
           src={heroGarageImg}
           alt=""
-          className="h-full w-full object-cover opacity-35"
+          onLoad={() => setImgLoaded(true)}
+          className={`h-full w-full object-cover transition-opacity duration-700 ${imgLoaded ? 'opacity-35' : 'opacity-0'}`}
         />
       </motion.div>
       <div
@@ -84,56 +101,66 @@ export function Hero3D({ locations, onExploreClick, onQuickHubSelect, onOwnerPor
             'linear-gradient(108deg, rgba(9, 60, 45, 0.96) 0%, rgba(15, 92, 69, 0.88) 54%, rgba(9, 60, 45, 0.78) 100%)',
         }}
       />
-      <div
+      <motion.div
         aria-hidden="true"
+        style={prefersReduced ? { background: '#F28C28' } : { background: '#F28C28', y: glowParallaxY }}
         className="pointer-events-none absolute -top-24 -right-24 w-96 h-96 rounded-full opacity-20 blur-3xl"
-        style={{ background: '#F28C28' }}
       />
 
       <div className="relative z-10 grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-10 items-center">
         {/* Left Editorial Typography & CTAs */}
         <motion.div
-          initial={prefersReduced ? false : { opacity: 0, y: 16 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.45, ease: 'easeOut' }}
+          variants={containerVariants}
+          initial={prefersReduced ? false : 'hidden'}
+          animate="visible"
           className="lg:col-span-6 space-y-7"
         >
-          <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#F28C28] tracking-wide uppercase">
+          <motion.div
+            variants={itemVariants}
+            className="inline-flex items-center gap-2 text-xs font-semibold text-[#F28C28] tracking-wide uppercase"
+          >
             <MapPin className="w-3.5 h-3.5 text-[#F28C28] shrink-0" />
             <span>Nagpur Smart Mobility Network · {safeLocations.length || 34} Active Hubs</span>
-          </div>
+          </motion.div>
 
-          <div className="space-y-4">
+          <motion.div variants={itemVariants} className="space-y-4">
             <h1 className="font-display text-4xl sm:text-5xl lg:text-[3.45rem] font-semibold tracking-tight text-[#FFFFFF] leading-[1.06] text-balance">
               Find Your Perfect Parking Spot.
             </h1>
             <p className="text-base sm:text-lg text-[#FFFFFF]/85 max-w-xl leading-relaxed">
               Discover, Compare and Reserve Parking Spaces Across Nagpur. Instant slot confirmation across Sitabuldi, Dharampeth, MIHAN, Sadar &amp; Wadi.
             </p>
-          </div>
+          </motion.div>
 
-          <div className="flex flex-wrap items-center gap-3.5 pt-1">
-            <button
+          <motion.div variants={itemVariants} className="flex flex-wrap items-center gap-3.5 pt-1">
+            <motion.button
               type="button"
               onClick={onExploreClick}
+              whileHover={prefersReduced ? undefined : { scale: 1.02 }}
+              whileTap={prefersReduced ? undefined : { scale: 0.97 }}
               className="group inline-flex items-center gap-2 rounded-xl tangerine-cta px-7 py-3.5 text-sm shadow-lg cursor-pointer"
             >
               <span>Explore Parking</span>
-              <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" />
-            </button>
+              <ArrowRight className="w-4 h-4 transition-transform duration-200 group-hover:translate-x-1" />
+            </motion.button>
 
-            <button
+            <motion.button
               type="button"
               onClick={onOwnerPortalClick}
-              className="inline-flex items-center gap-2 rounded-xl border border-[#FFFFFF]/35 bg-[#FFFFFF]/10 px-5 py-3.5 text-sm font-semibold text-[#FFFFFF] hover:border-[#F28C28] hover:bg-[#FFFFFF]/15 transition-colors cursor-pointer"
+              whileHover={prefersReduced ? undefined : { scale: 1.02 }}
+              whileTap={prefersReduced ? undefined : { scale: 0.97 }}
+              className="group inline-flex items-center gap-2 rounded-xl border border-[#FFFFFF]/35 bg-[#FFFFFF]/10 px-5 py-3.5 text-sm font-semibold text-[#FFFFFF] hover:border-[#F28C28] hover:bg-[#FFFFFF]/15 transition-colors cursor-pointer"
             >
-              <Building2 className="w-4 h-4 text-[#F28C28]" />
+              <Building2 className="w-4 h-4 text-[#F28C28] transition-transform duration-200 group-hover:scale-110" />
               <span>List Your Facility</span>
-            </button>
-          </div>
+            </motion.button>
+          </motion.div>
 
           {/* Numeric Network Summary */}
-          <div className="pt-5 border-t border-[#FFFFFF]/18 grid grid-cols-3 gap-5 max-w-lg">
+          <motion.div
+            variants={itemVariants}
+            className="pt-5 border-t border-[#FFFFFF]/18 grid grid-cols-3 gap-5 max-w-lg"
+          >
             <div>
               <div className="font-mono tabular-nums text-2xl sm:text-3xl font-bold text-[#FFFFFF]">
                 {openBays || 240}
@@ -153,22 +180,25 @@ export function Hero3D({ locations, onExploreClick, onQuickHubSelect, onOwnerPor
               </div>
               <div className="text-xs text-[#FFFFFF]/75 mt-1">Nagpur Starting Tariff</div>
             </div>
-          </div>
+          </motion.div>
         </motion.div>
 
         {/* Right Interactive 3D Smart Parking Deck (Emerald + White + Tangerine) */}
-        <div
+        <motion.div
+          initial={prefersReduced ? false : { opacity: 0, y: 20, scale: 0.97 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          transition={{ duration: 0.55, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
           onMouseMove={handlePointerMove}
           onMouseLeave={handlePointerLeave}
           className="lg:col-span-6 perspective-stage relative py-4"
         >
-          <div
-            className="preserve-3d relative mx-auto max-w-[530px] transition-transform duration-300 ease-out"
-            style={{
-              transform: prefersReduced
-                ? 'rotateX(6deg) rotateY(-6deg)'
-                : `rotateX(${tilt.rx}deg) rotateY(${tilt.ry}deg)`,
-            }}
+          <motion.div
+            className="preserve-3d relative mx-auto max-w-[530px]"
+            style={
+              prefersReduced
+                ? { transform: 'rotateX(6deg) rotateY(-6deg)' }
+                : { rotateX: rotateXSpring, rotateY: rotateYSpring }
+            }
           >
             {/* 3D Elevation Ambient Shadow */}
             <div
@@ -191,7 +221,7 @@ export function Hero3D({ locations, onExploreClick, onQuickHubSelect, onOwnerPor
                   </div>
                 </div>
                 <span className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold text-[#F28C28]">
-                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <ShieldCheck className="w-3.5 h-3.5 animate-badge-pulse" />
                   <span>LIVE GRID</span>
                 </span>
               </div>
@@ -316,9 +346,11 @@ export function Hero3D({ locations, onExploreClick, onQuickHubSelect, onOwnerPor
               {/* Interactive Nagpur Hub Markers */}
               <div className="mt-4 grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {markers.map((m) => (
-                  <button
+                  <motion.button
                     key={m.query}
                     type="button"
+                    whileHover={prefersReduced ? undefined : { y: -2 }}
+                    whileTap={prefersReduced ? undefined : { scale: 0.97 }}
                     onClick={() => onQuickHubSelect(m.query)}
                     className="text-left rounded-xl border border-[#FFFFFF]/20 bg-[#0F5C45]/75 px-2.5 py-2 hover:border-[#F28C28] hover:bg-[#0F5C45] transition-colors cursor-pointer"
                   >
@@ -327,7 +359,7 @@ export function Hero3D({ locations, onExploreClick, onQuickHubSelect, onOwnerPor
                       <span className="text-[#F28C28] font-bold">₹{m.rate}/hr</span>
                       <span className="text-[#FFFFFF]/80">{m.open} open</span>
                     </div>
-                  </button>
+                  </motion.button>
                 ))}
               </div>
             </div>
@@ -345,8 +377,8 @@ export function Hero3D({ locations, onExploreClick, onQuickHubSelect, onOwnerPor
                 <div className="text-[11px] font-mono tabular-nums text-[#0F5C45]">Live Hub · Instant Pass</div>
               </div>
             </div>
-          </div>
-        </div>
+          </motion.div>
+        </motion.div>
       </div>
     </section>
   );

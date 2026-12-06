@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { MotionConfig } from 'motion/react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import {
   MapPin,
   CalendarClock,
@@ -17,6 +17,7 @@ import {
   Bell,
   UserCircle,
   Grid2x2,
+  AlertCircle,
 } from 'lucide-react';
 import { apiFetch, setAuthToken } from './lib/api';
 import { AuthModal } from './components/AuthModal';
@@ -25,6 +26,7 @@ import { NotificationBell } from './components/NotificationBell';
 import { ExploreParkingView, CustomerBookingsView } from './components/CustomerViews';
 import { OwnerViews, type OwnerSection } from './components/OwnerViews';
 import { AdminViews } from './components/AdminViews';
+import { AdminLoginView } from './components/AdminLoginView';
 import type { AppNotification, Booking, ParkingLocation, User } from './types';
 
 type NavSection =
@@ -34,6 +36,7 @@ type NavSection =
   | 'customer-profile'
   | 'customer-notifications'
   | OwnerSection
+  | 'admin-login'
   | 'admin-overview'
   | 'admin-users'
   | 'admin-locations'
@@ -53,6 +56,7 @@ const ROUTE_PATHS: Record<NavSection, string> = {
   'owner-bookings': '/owner/bookings',
   'owner-notifications': '/owner/notifications',
   'owner-profile': '/owner/profile',
+  'admin-login': '/admin',
   'admin-overview': '/admin/dashboard',
   'admin-users': '/admin/users',
   'admin-locations': '/admin/approvals',
@@ -61,12 +65,19 @@ const ROUTE_PATHS: Record<NavSection, string> = {
   'admin-settings': '/admin/settings',
 };
 
-function pathToSection(pathname: string): NavSection | 'admin-portal-entry' {
+function isAdminPath(pathname: string): boolean {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  return normalized === '/admin' || normalized.startsWith('/admin/');
+}
+
+function pathToSection(pathname: string): NavSection {
   const normalized = pathname.replace(/\/+$/, '') || '/';
   if (normalized === '/' || normalized === '/explore') return 'explore';
-  if (normalized === '/admin') return 'admin-portal-entry';
+  if (normalized === '/admin' || normalized === '/admin/login') return 'admin-login';
   const entry = Object.entries(ROUTE_PATHS).find(([, path]) => path === normalized);
-  return entry ? (entry[0] as NavSection) : 'explore';
+  if (entry) return entry[0] as NavSection;
+  if (normalized.startsWith('/admin/')) return 'admin-overview';
+  return 'explore';
 }
 
 function defaultSectionForUser(u: User | null): NavSection {
@@ -77,7 +88,7 @@ function defaultSectionForUser(u: User | null): NavSection {
 }
 
 function isSectionAllowedForUser(section: NavSection, u: User | null): boolean {
-  if (!u) return section === 'explore';
+  if (!u) return section === 'explore' || section === 'admin-login';
   if (u.role === 'customer') {
     return (
       section === 'explore' ||
@@ -124,6 +135,7 @@ export default function App() {
     'all' | 'upcoming' | 'history' | 'saved' | 'payments' | 'profile' | 'notifications'
   >('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [routeAccessError, setRouteAccessError] = useState('');
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'admin'>('login');
@@ -139,8 +151,14 @@ export default function App() {
   const [slotType, setSlotType] = useState('all');
   const [cityFilter, setCityFilter] = useState('all');
   const [vehicleTypeFilter, setVehicleTypeFilter] = useState('all');
+  const [maxBudget, setMaxBudget] = useState('');
+  const [evRequired, setEvRequired] = useState(false);
+  const [coveredRequired, setCoveredRequired] = useState(false);
   const [locations, setLocations] = useState<ParkingLocation[]>([]);
   const [locationsLoading, setLocationsLoading] = useState(true);
+  const [recommendations, setRecommendations] = useState<ParkingLocation[]>([]);
+  const [recommendationsLoading, setRecommendationsLoading] = useState(true);
+  const [totalRecommendedEligible, setTotalRecommendedEligible] = useState(0);
 
   // Customer bookings, saved locations & notifications state
   const [customerBookings, setCustomerBookings] = useState<Booking[]>([]);
@@ -190,19 +208,30 @@ export default function App() {
   // Enforce strict URL & Back-button route guard
   useEffect(() => {
     const syncFromLocation = () => {
-      const parsed = pathToSection(window.location.pathname);
-      if (parsed === 'admin-portal-entry') {
-        if (user?.role === 'admin') {
-          navigate('admin-overview', undefined, true);
-        } else if (!user) {
-          setAuthModalMode('admin');
-          setAuthModalOpen(true);
-          window.history.replaceState({}, '', '/');
-          setActiveSection('explore');
-        } else {
-          navigate(defaultSectionForUser(user), undefined, true);
+      const currentPath = window.location.pathname;
+      const parsed = pathToSection(currentPath);
+
+      if (isAdminPath(currentPath)) {
+        if (!user) {
+          if (currentPath !== '/admin') {
+            window.history.replaceState({ section: 'admin-login' }, '', '/admin');
+          }
+          setActiveSection('admin-login');
+          return;
         }
-        return;
+        if (user.role !== 'admin') {
+          setRouteAccessError('Access denied: Administrator authorization is required to view the Admin Portal.');
+          const safe = defaultSectionForUser(user);
+          const safePath = safe === 'explore' ? '/' : ROUTE_PATHS[safe];
+          window.history.replaceState({ section: safe }, '', safePath);
+          setActiveSection(safe);
+          return;
+        }
+        if (parsed === 'admin-login') {
+          window.history.replaceState({ section: 'admin-overview' }, '', ROUTE_PATHS['admin-overview']);
+          setActiveSection('admin-overview');
+          return;
+        }
       }
 
       if (!isSectionAllowedForUser(parsed, user)) {
@@ -236,6 +265,9 @@ export default function App() {
       if (slotType !== 'all') params.set('slotType', slotType);
       if (cityFilter !== 'all') params.set('city', cityFilter);
       if (vehicleTypeFilter !== 'all') params.set('vehicleType', vehicleTypeFilter);
+      if (maxBudget.trim() && Number(maxBudget) > 0) params.set('maxPrice', maxBudget.trim());
+      if (evRequired) params.set('evRequired', 'true');
+      if (coveredRequired) params.set('coveredRequired', 'true');
       if (nearCoords) {
         params.set('nearLat', String(nearCoords.lat));
         params.set('nearLng', String(nearCoords.lng));
@@ -252,7 +284,40 @@ export default function App() {
     } finally {
       setLocationsLoading(false);
     }
-  }, [startTime, endTime, searchQuery, slotType, cityFilter, vehicleTypeFilter, nearCoords]);
+  }, [startTime, endTime, searchQuery, slotType, cityFilter, vehicleTypeFilter, maxBudget, evRequired, coveredRequired, nearCoords]);
+
+  const loadRecommendations = useCallback(async () => {
+    setRecommendationsLoading(true);
+    try {
+      const params = new URLSearchParams({
+        startTime,
+        endTime,
+        limit: '6',
+      });
+      if (searchQuery.trim()) params.set('q', searchQuery.trim());
+      if (slotType !== 'all') params.set('slotType', slotType);
+      if (cityFilter !== 'all') params.set('city', cityFilter);
+      if (vehicleTypeFilter !== 'all') params.set('vehicleType', vehicleTypeFilter);
+      if (maxBudget.trim() && Number(maxBudget) > 0) params.set('maxBudget', maxBudget.trim());
+      if (evRequired) params.set('evRequired', 'true');
+      if (coveredRequired) params.set('coveredRequired', 'true');
+      if (nearCoords) {
+        params.set('nearLat', String(nearCoords.lat));
+        params.set('nearLng', String(nearCoords.lng));
+      }
+
+      const res = await apiFetch<{ recommendations?: ParkingLocation[]; totalEligible?: number }>(
+        `/api/recommendations?${params.toString()}`,
+      );
+      setRecommendations(Array.isArray(res?.recommendations) ? res.recommendations : []);
+      setTotalRecommendedEligible(Number(res?.totalEligible || 0));
+    } catch {
+      setRecommendations([]);
+      setTotalRecommendedEligible(0);
+    } finally {
+      setRecommendationsLoading(false);
+    }
+  }, [startTime, endTime, searchQuery, slotType, cityFilter, vehicleTypeFilter, maxBudget, evRequired, coveredRequired, nearCoords]);
 
   const loadCustomerBookings = useCallback(async () => {
     if (!user || user.role !== 'customer') {
@@ -304,12 +369,17 @@ export default function App() {
   }, [loadLocations]);
 
   useEffect(() => {
+    loadRecommendations();
+  }, [loadRecommendations]);
+
+  useEffect(() => {
     loadCustomerBookings();
     loadSavedLocations();
     loadNotifications();
   }, [loadCustomerBookings, loadSavedLocations, loadNotifications]);
 
   function handleAuthenticated(token: string, authedUser: User) {
+    setRouteAccessError('');
     setAuthToken(token);
     setUser(authedUser);
     setAuthModalOpen(false);
@@ -327,6 +397,7 @@ export default function App() {
   }
 
   function handleSignOut() {
+    setRouteAccessError('');
     setAuthToken(null);
     setUser(null);
     setCustomerBookings([]);
@@ -411,7 +482,7 @@ export default function App() {
     activeSection === 'admin-settings';
 
   const navLinkCls = (isActive: boolean) =>
-    `inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+    `btn-micro inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
       isActive
         ? 'bg-[#F28C28] text-[#093C2D]'
         : 'text-[#FFFFFF]/90 hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/12'
@@ -429,16 +500,16 @@ export default function App() {
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
                 aria-label="Open navigation"
-                className="lg:hidden p-2 rounded-lg border border-[#FFFFFF]/25 text-[#FFFFFF] hover:bg-[#FFFFFF]/10 cursor-pointer"
+                className="btn-micro lg:hidden p-2 rounded-lg border border-[#FFFFFF]/25 text-[#FFFFFF] hover:bg-[#FFFFFF]/10 cursor-pointer"
               >
                 <Menu className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={() => navigate(defaultSectionForUser(user))}
-                className="flex items-center gap-2.5 cursor-pointer"
+                className="btn-micro group flex items-center gap-2.5 cursor-pointer"
               >
-                <div className="w-8 h-8 rounded-lg bg-[#F28C28] text-[#093C2D] flex items-center justify-center shrink-0">
+                <div className="w-8 h-8 rounded-lg bg-[#F28C28] text-[#093C2D] flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
                   <ParkingSquare className="w-4 h-4" />
                 </div>
                 <span className="font-display text-xl font-bold tracking-tight text-[#FFFFFF] whitespace-nowrap">
@@ -605,7 +676,7 @@ export default function App() {
                       setAuthModalMode('login');
                       setAuthModalOpen(true);
                     }}
-                    className="rounded-xl border border-[#FFFFFF]/35 px-3.5 py-2 text-xs font-semibold text-[#FFFFFF] hover:border-[#F28C28] hover:text-[#F28C28] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="btn-micro rounded-xl border border-[#FFFFFF]/35 px-3.5 py-2 text-xs font-semibold text-[#FFFFFF] hover:border-[#F28C28] hover:text-[#F28C28] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Sign In
                   </button>
@@ -616,7 +687,7 @@ export default function App() {
                       setAuthModalMode('register');
                       setAuthModalOpen(true);
                     }}
-                    className="rounded-xl tangerine-cta px-4 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer"
+                    className="btn-micro rounded-xl tangerine-cta px-4 py-2 text-xs whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Create Account
                   </button>
@@ -640,7 +711,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={handleSignOut}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-[#FFFFFF]/30 px-3 py-2 text-xs font-semibold text-[#FFFFFF] hover:bg-[#F28C28] hover:text-[#093C2D] hover:border-[#F28C28] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="btn-micro inline-flex items-center gap-1.5 rounded-xl border border-[#FFFFFF]/30 px-3 py-2 text-xs font-semibold text-[#FFFFFF] hover:bg-[#F28C28] hover:text-[#093C2D] hover:border-[#F28C28] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <LogOut className="w-3.5 h-3.5" />
                     <span>Logout</span>
@@ -652,22 +723,36 @@ export default function App() {
         </header>
 
         {/* Role-Strict Mobile Drawer */}
-        {mobileMenuOpen && (
-          <div className="fixed inset-0 z-50 lg:hidden flex">
-            <div className="fixed inset-0 bg-[#093C2D]/75 backdrop-blur-xs" onClick={() => setMobileMenuOpen(false)} />
-            <div className="relative z-50 w-72 h-full bg-[#093C2D] text-[#FFFFFF] border-r border-[#FFFFFF]/15 p-4 flex flex-col justify-between">
-              <div className="space-y-5">
-                <div className="flex items-center justify-between pb-3 border-b border-[#FFFFFF]/15">
-                  <span className="font-display text-base font-bold text-[#FFFFFF]">ParkEase Nagpur</span>
-                  <button
-                    type="button"
-                    aria-label="Close navigation"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="p-1.5 rounded-lg text-[#FFFFFF]/75 hover:text-[#FFFFFF] cursor-pointer"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
+        <AnimatePresence>
+          {mobileMenuOpen && (
+            <div className="fixed inset-0 z-50 lg:hidden flex">
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={{ duration: 0.2 }}
+                className="fixed inset-0 bg-[#093C2D]/75 backdrop-blur-xs"
+                onClick={() => setMobileMenuOpen(false)}
+              />
+              <motion.div
+                initial={{ x: '-100%' }}
+                animate={{ x: 0 }}
+                exit={{ x: '-100%' }}
+                transition={{ type: 'spring', stiffness: 320, damping: 32 }}
+                className="relative z-50 w-72 h-full bg-[#093C2D] text-[#FFFFFF] border-r border-[#FFFFFF]/15 p-4 flex flex-col justify-between"
+              >
+                <div className="space-y-5">
+                  <div className="flex items-center justify-between pb-3 border-b border-[#FFFFFF]/15">
+                    <span className="font-display text-base font-bold text-[#FFFFFF]">ParkEase Nagpur</span>
+                    <button
+                      type="button"
+                      aria-label="Close navigation"
+                      onClick={() => setMobileMenuOpen(false)}
+                      className="btn-micro p-1.5 rounded-lg text-[#FFFFFF]/75 hover:text-[#FFFFFF] cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
 
                 {!user && (
                   <div className="space-y-1.5">
@@ -796,21 +881,56 @@ export default function App() {
                       setAuthModalMode('register');
                       setAuthModalOpen(true);
                     }}
-                    className="w-full rounded-xl tangerine-cta px-3 py-2.5 text-xs"
+                    className="btn-micro w-full rounded-xl tangerine-cta px-3 py-2.5 text-xs"
                   >
                     Create Account
                   </button>
                 </div>
               )}
+              </motion.div>
             </div>
-          </div>
-        )}
+          )}
+        </AnimatePresence>
 
         {/* Main Content */}
         <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+          <AnimatePresence>
+            {routeAccessError && (
+              <motion.div
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                className="mb-5 flex items-center justify-between gap-2 rounded-xl border border-[#F28C28] bg-[#FEF3E6] px-4 py-3 text-xs font-medium text-[#093C2D]"
+              >
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0 text-[#F28C28]" />
+                  <span>{routeAccessError}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setRouteAccessError('')}
+                  aria-label="Dismiss notice"
+                  className="btn-micro text-[#093C2D]/70 hover:text-[#093C2D] cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {activeSection === 'admin-login' && !user && (
+            <AdminLoginView
+              onAuthenticated={handleAuthenticated}
+              onBackToExplore={() => navigate('explore')}
+            />
+          )}
+
           {activeSection === 'explore' && (!user || user.role === 'customer') && (
             <ExploreParkingView
               locations={locations}
+              recommendations={recommendations}
+              recommendationsLoading={recommendationsLoading}
+              totalRecommendedEligible={totalRecommendedEligible}
               loading={locationsLoading}
               startTime={startTime}
               endTime={endTime}
@@ -818,6 +938,9 @@ export default function App() {
               slotType={slotType}
               cityFilter={cityFilter}
               vehicleTypeFilter={vehicleTypeFilter}
+              maxBudget={maxBudget}
+              evRequired={evRequired}
+              coveredRequired={coveredRequired}
               fallbackNearby={fallbackNearby}
               savedIds={savedIds}
               onSearchQueryChange={(val) => {
@@ -828,6 +951,9 @@ export default function App() {
               onSlotTypeChange={setSlotType}
               onCityFilterChange={setCityFilter}
               onVehicleTypeFilterChange={setVehicleTypeFilter}
+              onMaxBudgetChange={setMaxBudget}
+              onEvRequiredChange={setEvRequired}
+              onCoveredRequiredChange={setCoveredRequired}
               onWindowChange={(s, e) => {
                 setStartTime(s);
                 setEndTime(e);
@@ -837,6 +963,9 @@ export default function App() {
                 setSlotType('all');
                 setCityFilter('all');
                 setVehicleTypeFilter('all');
+                setMaxBudget('');
+                setEvRequired(false);
+                setCoveredRequired(false);
                 setNearCoords(null);
               }}
               onOpenBooking={(loc) => {
@@ -849,6 +978,7 @@ export default function App() {
                 setAuthModalMode('register');
                 setAuthModalOpen(true);
               }}
+              onAdminPortalClick={!user ? () => navigate('admin-login') : undefined}
             />
           )}
 
@@ -863,6 +993,7 @@ export default function App() {
               onRefresh={() => {
                 loadCustomerBookings();
                 loadLocations();
+                loadRecommendations();
                 loadSavedLocations();
               }}
               onRefreshNotifications={loadNotifications}
@@ -890,38 +1021,44 @@ export default function App() {
           {isAdminSection && user?.role === 'admin' && <AdminViews activeSection={activeSection} />}
         </main>
 
-        {authModalOpen && (
-          <AuthModal
-            initialMode={authModalMode}
-            initialRegRole={authInitialRole}
-            onClose={() => setAuthModalOpen(false)}
-            onAuthenticated={handleAuthenticated}
-          />
-        )}
+        <AnimatePresence>
+          {authModalOpen && (
+            <AuthModal
+              initialMode={authModalMode}
+              initialRegRole={authInitialRole}
+              onClose={() => setAuthModalOpen(false)}
+              onAuthenticated={handleAuthenticated}
+              onOpenAdminLogin={() => navigate('admin-login')}
+            />
+          )}
+        </AnimatePresence>
 
-        {bookingTargetLoc && (
-          <BookingModal
-            location={bookingTargetLoc}
-            initialStartTime={startTime}
-            initialEndTime={endTime}
-            existingBooking={resumingBooking}
-            user={user}
-            onRequireAuth={() => {
-              setAuthInitialRole('customer');
-              setAuthModalMode('login');
-              setAuthModalOpen(true);
-            }}
-            onClose={() => {
-              setBookingTargetLoc(null);
-              setResumingBooking(null);
-            }}
-            onBookingCompleted={() => {
-              loadLocations();
-              loadCustomerBookings();
-              loadNotifications();
-            }}
-          />
-        )}
+        <AnimatePresence>
+          {bookingTargetLoc && (
+            <BookingModal
+              location={bookingTargetLoc}
+              initialStartTime={startTime}
+              initialEndTime={endTime}
+              existingBooking={resumingBooking}
+              user={user}
+              onRequireAuth={() => {
+                setAuthInitialRole('customer');
+                setAuthModalMode('login');
+                setAuthModalOpen(true);
+              }}
+              onClose={() => {
+                setBookingTargetLoc(null);
+                setResumingBooking(null);
+              }}
+              onBookingCompleted={() => {
+                loadLocations();
+                loadRecommendations();
+                loadCustomerBookings();
+                loadNotifications();
+              }}
+            />
+          )}
+        </AnimatePresence>
       </div>
     </MotionConfig>
   );

@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { motion, useReducedMotion } from 'motion/react';
-import { X, ShieldCheck, Car, Building2, AlertCircle, ArrowLeft } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import { X, ShieldCheck, Car, Building2, AlertCircle, ArrowLeft, Loader2 } from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api';
 import type { User } from '../types';
 
@@ -9,6 +9,7 @@ interface AuthModalProps {
   initialRegRole?: 'customer' | 'owner';
   onClose: () => void;
   onAuthenticated: (token: string, user: User) => void;
+  onOpenAdminLogin?: () => void;
 }
 
 interface AdminStatusResponse {
@@ -22,6 +23,7 @@ export function AuthModal({
   initialRegRole = 'customer',
   onClose,
   onAuthenticated,
+  onOpenAdminLogin,
 }: AuthModalProps) {
   const prefersReduced = useReducedMotion();
   const [tab, setTab] = useState<'login' | 'register' | 'admin'>(initialMode);
@@ -160,14 +162,21 @@ export function AuthModal({
 
   const needsAdminClaim = Boolean(adminStatus && !adminStatus.hasEnvPasscode && !adminStatus.hasClaimedAdmin);
   const inputCls =
-    'w-full rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] px-3.5 py-2.5 text-sm text-[#093C2D] placeholder:text-[#0F5C45]/45 focus:border-[#0F5C45] focus:ring-2 focus:ring-[#F28C28] focus:outline-none transition-colors';
+    'input-micro w-full rounded-xl border border-[#0F5C45]/20 bg-[#F2F7F5] px-3.5 py-2.5 text-sm text-[#093C2D] placeholder:text-[#0F5C45]/45 focus:border-[#0F5C45] focus:ring-2 focus:ring-[#F28C28] focus:outline-none';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#093C2D]/70 backdrop-blur-sm p-4">
+    <motion.div
+      initial={prefersReduced ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={prefersReduced ? undefined : { opacity: 0 }}
+      transition={{ duration: 0.18 }}
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#093C2D]/70 backdrop-blur-sm p-4"
+    >
       <motion.div
-        initial={prefersReduced ? false : { opacity: 0, scale: 0.96, y: 12 }}
+        initial={prefersReduced ? false : { opacity: 0, scale: 0.95, y: 14 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        transition={{ duration: 0.2 }}
+        exit={prefersReduced ? undefined : { opacity: 0, scale: 0.96, y: 10 }}
+        transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
         className="white-card rounded-2xl w-full max-w-md overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 bg-[#0F5C45] text-[#FFFFFF]">
@@ -185,7 +194,7 @@ export function AuthModal({
             type="button"
             onClick={onClose}
             aria-label="Close modal"
-            className="p-1.5 rounded-lg text-[#FFFFFF]/80 hover:text-[#F28C28] hover:bg-[#093C2D] transition-colors cursor-pointer"
+            className="btn-micro p-1.5 rounded-lg text-[#FFFFFF]/80 hover:text-[#F28C28] hover:bg-[#093C2D] cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -200,7 +209,7 @@ export function AuthModal({
                   setTab('login');
                   setError('');
                 }}
-                className={`py-2 px-3 text-xs font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                className={`btn-micro py-2 px-3 text-xs font-bold rounded-lg whitespace-nowrap cursor-pointer ${
                   tab === 'login' ? 'bg-[#0F5C45] text-[#FFFFFF]' : 'text-[#093C2D]/75 hover:text-[#093C2D]'
                 }`}
               >
@@ -212,7 +221,7 @@ export function AuthModal({
                   setTab('register');
                   setError('');
                 }}
-                className={`py-2 px-3 text-xs font-bold rounded-lg transition-colors whitespace-nowrap cursor-pointer ${
+                className={`btn-micro py-2 px-3 text-xs font-bold rounded-lg whitespace-nowrap cursor-pointer ${
                   tab === 'register' ? 'bg-[#0F5C45] text-[#FFFFFF]' : 'text-[#093C2D]/75 hover:text-[#093C2D]'
                 }`}
               >
@@ -228,7 +237,7 @@ export function AuthModal({
                 setTab('login');
                 setError('');
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5C45] hover:text-[#093C2D] cursor-pointer"
+              className="btn-micro inline-flex items-center gap-1.5 text-xs font-semibold text-[#0F5C45] hover:text-[#093C2D] cursor-pointer"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Back to Driver &amp; Owner Sign In</span>
@@ -237,15 +246,31 @@ export function AuthModal({
         )}
 
         <div className="p-6 max-h-[80vh] overflow-y-auto">
-          {error && (
-            <div className="mb-4 flex items-start gap-2 rounded-xl border border-[#F28C28] bg-[#FEF3E6] px-3.5 py-2.5 text-xs text-[#093C2D]">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#093C2D]" />
-              <span>{error}</span>
-            </div>
-          )}
+          <AnimatePresence mode="wait">
+            {error && (
+              <motion.div
+                key={error}
+                initial={prefersReduced ? false : { opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={prefersReduced ? undefined : { opacity: 0, y: -4 }}
+                transition={{ duration: 0.16 }}
+                className="mb-4 flex items-start gap-2 rounded-xl border border-[#F28C28] bg-[#FEF3E6] px-3.5 py-2.5 text-xs text-[#093C2D]"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-[#093C2D]" />
+                <span>{error}</span>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
           {tab === 'login' && (
-            <form onSubmit={handleLogin} className="space-y-4">
+            <motion.form
+              key="auth-login"
+              initial={prefersReduced ? false : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2 }}
+              onSubmit={handleLogin}
+              className="space-y-4"
+            >
               <div>
                 <label className="block text-xs font-semibold text-[#093C2D] mb-1.5">Email Address</label>
                 <input
@@ -271,9 +296,10 @@ export function AuthModal({
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full rounded-xl tangerine-cta px-4 py-2.5 text-sm font-bold disabled:opacity-60 cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl tangerine-cta px-4 py-2.5 text-sm font-bold disabled:opacity-60 cursor-pointer"
               >
-                {loading ? 'Signing in...' : 'Sign In'}
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>{loading ? 'Signing in...' : 'Sign In'}</span>
               </button>
               <div className="pt-2 border-t border-[#0F5C45]/12 flex flex-col items-center gap-2 text-xs text-[#0F5C45]/80">
                 <div>
@@ -289,26 +315,38 @@ export function AuthModal({
                 <button
                   type="button"
                   onClick={() => {
-                    setTab('admin');
-                    setError('');
+                    if (onOpenAdminLogin) {
+                      onClose();
+                      onOpenAdminLogin();
+                    } else {
+                      setTab('admin');
+                      setError('');
+                    }
                   }}
                   className="text-[11px] font-medium text-[#0F5C45]/75 hover:text-[#093C2D] underline cursor-pointer"
                 >
                   Administrator Sign In / First-Run Claim
                 </button>
               </div>
-            </form>
+            </motion.form>
           )}
 
           {tab === 'register' && (
-            <form onSubmit={handleRegister} className="space-y-3.5">
+            <motion.form
+              key="auth-register"
+              initial={prefersReduced ? false : { opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2 }}
+              onSubmit={handleRegister}
+              className="space-y-3.5"
+            >
               <div>
                 <label className="block text-xs font-semibold text-[#093C2D] mb-1.5">Account Role</label>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => setRegRole('customer')}
-                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-bold transition-colors cursor-pointer ${
+                    className={`btn-micro flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-bold cursor-pointer ${
                       regRole === 'customer'
                         ? 'border-[#093C2D] bg-[#F28C28] text-[#093C2D]'
                         : 'border-[#0F5C45]/15 bg-[#F2F7F5] text-[#093C2D]/75 hover:border-[#0F5C45]/45'
@@ -320,7 +358,7 @@ export function AuthModal({
                   <button
                     type="button"
                     onClick={() => setRegRole('owner')}
-                    className={`flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-bold transition-colors cursor-pointer ${
+                    className={`btn-micro flex items-center gap-2 rounded-xl border px-3 py-2.5 text-left text-xs font-bold cursor-pointer ${
                       regRole === 'owner'
                         ? 'border-[#093C2D] bg-[#F28C28] text-[#093C2D]'
                         : 'border-[#0F5C45]/15 bg-[#F2F7F5] text-[#093C2D]/75 hover:border-[#0F5C45]/45'
@@ -410,23 +448,36 @@ export function AuthModal({
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full rounded-xl tangerine-cta px-4 py-2.5 text-sm font-bold disabled:opacity-60 cursor-pointer"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl tangerine-cta px-4 py-2.5 text-sm font-bold disabled:opacity-60 cursor-pointer"
               >
-                {loading
-                  ? 'Creating account...'
-                  : regRole === 'owner'
-                    ? 'Register as Parking Owner'
-                    : 'Register as Customer'}
+                {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>
+                  {loading
+                    ? 'Creating account...'
+                    : regRole === 'owner'
+                      ? 'Register as Parking Owner'
+                      : 'Register as Customer'}
+                </span>
               </button>
-            </form>
+            </motion.form>
           )}
 
           {tab === 'admin' && (
             <div>
               {adminStatusLoading ? (
-                <div className="py-8 text-center text-xs text-[#0F5C45]/75">Checking administrator configuration...</div>
+                <div className="py-8 flex flex-col items-center gap-2 text-xs text-[#0F5C45]/75">
+                  <Loader2 className="w-5 h-5 animate-spin text-[#0F5C45]" />
+                  <span>Checking administrator configuration...</span>
+                </div>
               ) : (
-                <form onSubmit={handleAdminSubmit} className="space-y-3.5">
+                <motion.form
+                  key="auth-admin"
+                  initial={prefersReduced ? false : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.2 }}
+                  onSubmit={handleAdminSubmit}
+                  className="space-y-3.5"
+                >
                   <div className="flex items-start gap-2.5 rounded-xl border border-[#0F5C45]/15 bg-[#F2F7F5] p-3.5 text-xs text-[#093C2D]">
                     <ShieldCheck className="w-4 h-4 text-[#0F5C45] shrink-0 mt-0.5" />
                     <div>
@@ -515,20 +566,23 @@ export function AuthModal({
                   <button
                     type="submit"
                     disabled={loading}
-                    className="w-full rounded-xl tangerine-cta px-4 py-2.5 text-sm font-bold disabled:opacity-60 cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl tangerine-cta px-4 py-2.5 text-sm font-bold disabled:opacity-60 cursor-pointer"
                   >
-                    {loading
-                      ? 'Verifying...'
-                      : needsAdminClaim
-                        ? 'Claim & Enter Admin Dashboard'
-                        : 'Sign In to Admin Dashboard'}
+                    {loading && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>
+                      {loading
+                        ? 'Verifying...'
+                        : needsAdminClaim
+                          ? 'Claim & Enter Admin Dashboard'
+                          : 'Sign In to Admin Dashboard'}
+                    </span>
                   </button>
-                </form>
+                </motion.form>
               )}
             </div>
           )}
         </div>
       </motion.div>
-    </div>
+    </motion.div>
   );
 }

@@ -33,14 +33,30 @@ export interface ParkingLocation {
   vehicle_types?: string;
   is_active: boolean;
   is_demo?: boolean;
-  approval_status: 'approved' | 'pending' | 'suspended';
+  approval_status: 'approved' | 'pending' | 'rejected' | 'suspended';
   total_slots: number;
   available_slots: number;
+  booked_slots?: number;
   available_ev_slots?: number;
+  available_covered_slots?: number;
+  has_ev?: boolean;
+  has_covered?: boolean;
   distance_km?: number;
   is_saved?: boolean;
+  recommendation_score?: number;
+  recommendation_reason?: string;
+  recommendation_reasons?: string[];
+  recommendation_label?: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface SlotBookingBrief {
+  booking_ref: string;
+  start_time: string;
+  end_time: string;
+  status: string;
+  vehicle_plate: string;
 }
 
 export interface ParkingSlot {
@@ -52,7 +68,11 @@ export interface ParkingSlot {
   hourly_rate: number;
   status: 'available' | 'maintenance' | 'disabled';
   is_booked_in_window?: boolean;
+  is_occupied_now?: boolean;
   is_available_in_window?: boolean;
+  display_status?: 'available' | 'booked' | 'occupied' | 'maintenance' | 'disabled';
+  blocking_booking?: SlotBookingBrief | null;
+  upcoming_booking?: SlotBookingBrief | null;
   created_at: string;
 }
 
@@ -62,6 +82,8 @@ export interface Booking {
   customer_id: string;
   customer_name?: string;
   customer_email?: string;
+  owner_name?: string;
+  owner_email?: string;
   location_id: string;
   location_name?: string;
   location_address?: string;
@@ -133,9 +155,16 @@ export interface AdminOverviewData {
   stats: {
     customersCount: number;
     ownersCount: number;
+    activeUsersCount?: number;
+    suspendedUsersCount?: number;
     locationsCount: number;
+    approvedLocationsCount?: number;
+    pendingLocationsCount?: number;
+    rejectedLocationsCount?: number;
+    suspendedLocationsCount?: number;
     totalSlots: number;
     totalBookings: number;
+    activeBookings?: number;
     confirmedBookings: number;
     grossRevenue: number;
     platformFees: number;

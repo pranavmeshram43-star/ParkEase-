@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import type { RevenuePoint } from '../types';
 
 interface RevenueChartProps {
@@ -8,13 +9,14 @@ interface RevenueChartProps {
 }
 
 export function RevenueChart({ title, subtitle, data }: RevenueChartProps) {
+  const prefersReduced = useReducedMotion();
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const safeData = Array.isArray(data) ? data : [];
   const maxValue = Math.max(...safeData.map((d) => d.amount), 10);
   const totalSum = safeData.reduce((sum, d) => sum + d.amount, 0);
 
   return (
-    <div className="white-card rounded-2xl p-5">
+    <div className="white-card card-hover-lift rounded-2xl p-5">
       <div className="flex flex-wrap items-baseline justify-between gap-4 mb-5">
         <div>
           <h3 className="font-display text-base font-bold text-[#093C2D]">{title}</h3>
@@ -39,23 +41,35 @@ export function RevenueChart({ title, subtitle, data }: RevenueChartProps) {
               onMouseLeave={() => setHoveredIdx(null)}
               className="flex-1 flex flex-col items-center justify-end h-full group cursor-pointer relative"
             >
-              {isHovered && (
-                <div className="absolute -top-1 bg-[#093C2D] text-[#FFFFFF] border border-[#F28C28] text-[11px] font-mono tabular-nums px-2 py-0.5 rounded whitespace-nowrap z-10 shadow-md">
-                  ₹{point.amount.toFixed(2)}
-                </div>
-              )}
+              <AnimatePresence>
+                {isHovered && (
+                  <motion.div
+                    initial={prefersReduced ? false : { opacity: 0, y: 4, scale: 0.92 }}
+                    animate={{ opacity: 1, y: 0, scale: 1 }}
+                    exit={prefersReduced ? undefined : { opacity: 0, y: 2, scale: 0.95 }}
+                    transition={{ duration: 0.14 }}
+                    className="absolute -top-1 bg-[#093C2D] text-[#FFFFFF] border border-[#F28C28] text-[11px] font-mono tabular-nums px-2 py-0.5 rounded whitespace-nowrap z-10 shadow-md"
+                  >
+                    ₹{point.amount.toFixed(2)}
+                  </motion.div>
+                )}
+              </AnimatePresence>
               <div className="w-full max-w-[44px] flex-1 flex items-end">
-                <div
+                <motion.div
+                  initial={prefersReduced ? false : { height: 0 }}
+                  animate={{ height: `${pct}%` }}
+                  transition={{ duration: 0.45, delay: idx * 0.04, ease: [0.16, 1, 0.3, 1] }}
                   style={{
-                    height: `${pct}%`,
                     backgroundColor:
                       point.amount > 0 ? (isHovered ? '#F28C28' : '#0F5C45') : 'rgba(15, 92, 69, 0.14)',
                     border: point.amount > 0 && isHovered ? '1px solid #093C2D' : 'none',
                   }}
-                  className="w-full rounded-t-md transition-all duration-150"
+                  className="w-full rounded-t-md transition-colors duration-150"
                 />
               </div>
-              <span className="mt-2 text-[11px] font-mono tabular-nums text-[#0F5C45]/80">{shortDate}</span>
+              <span className="mt-2 text-[11px] font-mono tabular-nums text-[#0F5C45]/80 transition-colors group-hover:text-[#093C2D] group-hover:font-semibold">
+                {shortDate}
+              </span>
             </div>
           );
         })}
