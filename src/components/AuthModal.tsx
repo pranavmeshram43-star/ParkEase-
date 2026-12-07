@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { X, ShieldCheck, Car, Building2, AlertCircle, ArrowLeft, Loader2 } from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api';
+import { ParkEaseLogo } from './ParkEaseLogo';
 import type { User } from '../types';
 
 interface AuthModalProps {
@@ -180,15 +181,18 @@ export function AuthModal({
         className="white-card rounded-2xl w-full max-w-md overflow-hidden"
       >
         <div className="flex items-center justify-between px-6 py-4 bg-[#0F5C45] text-[#FFFFFF]">
-          <div>
-            <h2 className="font-display text-lg font-bold">
-              {tab === 'admin' ? 'Administrator Access' : 'ParkEase Account Access'}
-            </h2>
-            <p className="text-xs text-[#FFFFFF]/80 mt-0.5">
-              {tab === 'admin'
-                ? 'Secure administrator claim and governance sign-in'
-                : 'Sign in or create a Customer or Parking Owner account'}
-            </p>
+          <div className="flex items-center gap-3 min-w-0">
+            <ParkEaseLogo variant="icon" theme="on-emerald" size="sm" />
+            <div className="min-w-0">
+              <h2 className="font-display text-lg font-bold truncate">
+                {tab === 'admin' ? 'Administrator Access' : 'ParkEase Account Access'}
+              </h2>
+              <p className="text-xs text-[#FFFFFF]/80 mt-0.5 truncate">
+                {tab === 'admin'
+                  ? 'Secure administrator claim and governance sign-in'
+                  : 'Smart Parking. Simplified.'}
+              </p>
+            </div>
           </div>
           <button
             type="button"

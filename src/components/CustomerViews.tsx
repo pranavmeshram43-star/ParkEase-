@@ -38,6 +38,7 @@ import { Hero3D } from './Hero3D';
 import { PopularNagpurHubs, LandingSections } from './LandingSections';
 import { FacilityDetailModal } from './FacilityDetailModal';
 import { NotificationsPanel } from './NotificationBell';
+import { ParkEaseLogo } from './ParkEaseLogo';
 import type { AppNotification, Booking, ParkingLocation, User } from '../types';
 
 interface ExploreParkingViewProps {
@@ -1146,12 +1147,15 @@ export function CustomerBookingsView({
         transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
         className="emerald-surface rounded-2xl p-6 sm:p-7 flex flex-wrap items-center justify-between gap-4"
       >
-        <div>
-          <p className="text-[11px] font-mono font-bold uppercase tracking-widest text-[#F28C28]">Driver Workspace</p>
-          <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#FFFFFF] mt-1">Customer Dashboard</h1>
-          <p className="text-xs text-[#FFFFFF]/80 mt-1">
-            Manage Nagpur reservations, saved spots, payment history, vehicle details, and booking notifications
-          </p>
+        <div className="flex items-start gap-3.5">
+          <ParkEaseLogo variant="icon" theme="on-emerald" size="lg" className="hidden sm:inline-flex mt-0.5" />
+          <div>
+            <p className="text-[11px] font-mono font-bold uppercase tracking-widest text-[#F28C28]">Driver Workspace</p>
+            <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#FFFFFF] mt-1">Customer Dashboard</h1>
+            <p className="text-xs text-[#FFFFFF]/80 mt-1">
+              Manage Nagpur reservations, saved spots, payment history, vehicle details, and booking notifications
+            </p>
+          </div>
         </div>
 
         <button

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { ShieldCheck, Lock, AlertCircle, ArrowLeft, Loader2, KeyRound } from 'lucide-react';
 import { apiFetch, ApiError } from '../lib/api';
+import { ParkEaseLogo } from './ParkEaseLogo';
 import type { User } from '../types';
 
 interface AdminStatusResponse {
@@ -107,9 +108,7 @@ export function AdminLoginView({ onAuthenticated, onBackToExplore }: AdminLoginV
         {/* Emerald Security Column */}
         <div className="lg:col-span-5 emerald-deep-surface rounded-2xl p-6 sm:p-8 flex flex-col justify-between gap-6">
           <div className="space-y-4">
-            <div className="w-11 h-11 rounded-xl bg-[#F28C28] text-[#093C2D] flex items-center justify-center">
-              <ShieldCheck className="w-6 h-6" />
-            </div>
+            <ParkEaseLogo variant="horizontal" theme="on-emerald" size="md" showTagline />
             <div>
               <div className="text-[11px] font-mono font-bold uppercase tracking-widest text-[#F28C28]">
                 ParkEase Governance

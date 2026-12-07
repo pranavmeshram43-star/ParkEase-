@@ -26,6 +26,7 @@ import { RevenueChart } from './RevenueChart';
 import { StatusIndicator } from './StatusBadge';
 import { NotificationsPanel } from './NotificationBell';
 import { CustomerProfileView } from './CustomerViews';
+import { ParkEaseLogo } from './ParkEaseLogo';
 import type { AppNotification, Booking, OwnerDashboardData, ParkingLocation, ParkingSlot, User } from '../types';
 
 const AMENITY_OPTIONS = [
@@ -680,16 +681,19 @@ export function OwnerViews({
         >
           {/* Emerald Executive Operator Console Header */}
           <div className="emerald-surface rounded-2xl p-6 sm:p-7 text-[#FFFFFF] flex flex-wrap items-center justify-between gap-4">
-            <div className="space-y-1">
-              <div className="text-[11px] font-mono font-bold uppercase tracking-widest text-[#F28C28]">
-                Parking Owner Operator Console · Nagpur Network
+            <div className="flex items-start gap-3.5">
+              <ParkEaseLogo variant="icon" theme="on-emerald" size="lg" className="hidden sm:inline-flex mt-0.5" />
+              <div className="space-y-1">
+                <div className="text-[11px] font-mono font-bold uppercase tracking-widest text-[#F28C28]">
+                  Parking Owner Operator Console · Nagpur Network
+                </div>
+                <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#FFFFFF]">
+                  Welcome back, {user.name}
+                </h1>
+                <p className="text-xs text-[#FFFFFF]/80">
+                  Live bay occupancy, facility photo galleries, incoming driver reservations, and settled earnings
+                </p>
               </div>
-              <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#FFFFFF]">
-                Welcome back, {user.name}
-              </h1>
-              <p className="text-xs text-[#FFFFFF]/80">
-                Live bay occupancy, facility photo galleries, incoming driver reservations, and settled earnings
-              </p>
             </div>
             <div className="flex items-center gap-3">
               <div className="text-right hidden sm:block pr-3 border-r border-[#FFFFFF]/20">

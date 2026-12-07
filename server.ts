@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import type { NextFunction, Request, Response } from 'express';
@@ -22,6 +23,19 @@ import {
   isWithinNagpurBounds,
   resolveTimeWindow,
 } from './server/recommendation.ts';
+import {
+  askParkingCopilot,
+  checkCopilotRateLimit,
+  CopilotError,
+  isGeminiConfigured,
+  MAX_HISTORY_TEXT_LENGTH,
+  MAX_HISTORY_TURNS,
+  MAX_MESSAGE_LENGTH,
+  streamParkingCopilot,
+  type CopilotChatRequest,
+  type CopilotHistoryItem,
+  type CopilotSearchContext,
+} from './server/copilot.ts';
 
 const PORT = Number(process.env.PORT || 3000);
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -907,6 +921,192 @@ app.get('/api/recommendations', optionalAuth, (req: AuthedRequest, res: Response
   });
 
   res.json(result);
+});
+
+// ==================== GEMINI AI PARKING COPILOT ====================
+app.get('/api/copilot/status', requireAuth, (_req: AuthedRequest, res: Response) => {
+  res.json({
+    configured: isGeminiConfigured(),
+    city: 'Nagpur, Maharashtra',
+    maxMessageLength: MAX_MESSAGE_LENGTH,
+  });
+});
+
+function validateAndParseCopilotRequest(req: AuthedRequest, res: Response): CopilotChatRequest | null {
+  const user = req.user!;
+  if (!['customer', 'owner', 'admin'].includes(user.role)) {
+    res.status(403).json({ error: 'Access denied for this account role.' });
+    return null;
+  }
+
+  const rate = checkCopilotRateLimit(user.id, req.ip);
+  if (!rate.allowed) {
+    res.setHeader('Retry-After', String(rate.retryAfterSec));
+    res.status(429).json({
+      error: `Too many Copilot requests. Please wait ${rate.retryAfterSec} seconds before asking again.`,
+      code: 'RATE_LIMITED',
+    });
+    return null;
+  }
+
+  const rawMessage = req.body?.message;
+  if (typeof rawMessage !== 'string') {
+    res.status(400).json({ error: 'Message must be a non-empty text string.' });
+    return null;
+  }
+  const message = rawMessage.trim();
+  if (message.length < 2) {
+    res.status(400).json({ error: 'Please enter a parking question of at least 2 characters.' });
+    return null;
+  }
+  if (message.length > MAX_MESSAGE_LENGTH) {
+    res.status(400).json({
+      error: `Message is too long. Please keep questions under ${MAX_MESSAGE_LENGTH} characters.`,
+    });
+    return null;
+  }
+
+  const history: CopilotHistoryItem[] = [];
+  if (req.body?.history !== undefined) {
+    if (!Array.isArray(req.body.history)) {
+      res.status(400).json({ error: 'Conversation history must be an array.' });
+      return null;
+    }
+    for (const item of req.body.history.slice(-MAX_HISTORY_TURNS)) {
+      if (
+        !item ||
+        typeof item !== 'object' ||
+        (item.role !== 'user' && item.role !== 'model') ||
+        typeof item.text !== 'string'
+      ) {
+        res.status(400).json({ error: 'Invalid conversation history entry.' });
+        return null;
+      }
+      const trimmedText = item.text.trim().slice(0, MAX_HISTORY_TEXT_LENGTH);
+      if (trimmedText) {
+        history.push({ role: item.role, text: trimmedText });
+      }
+    }
+  }
+
+  let context: CopilotSearchContext | undefined;
+  if (req.body?.context !== undefined) {
+    if (!req.body.context || typeof req.body.context !== 'object' || Array.isArray(req.body.context)) {
+      res.status(400).json({ error: 'Context must be an object.' });
+      return null;
+    }
+    const rawCtx = req.body.context as Record<string, unknown>;
+    const nextCtx: CopilotSearchContext = {};
+
+    if (rawCtx.vehicleType !== undefined) {
+      const vt = String(rawCtx.vehicleType).toLowerCase();
+      if (!['all', '2w', '4w'].includes(vt)) {
+        res.status(400).json({ error: 'Invalid vehicleType in context.' });
+        return null;
+      }
+      nextCtx.vehicleType = vt as 'all' | '2w' | '4w';
+    }
+
+    if (rawCtx.maxBudget !== undefined && rawCtx.maxBudget !== null && String(rawCtx.maxBudget).trim() !== '') {
+      const budget = Number(rawCtx.maxBudget);
+      if (!Number.isFinite(budget) || budget <= 0 || budget > 50000) {
+        res.status(400).json({ error: 'Maximum budget must be a positive hourly rate up to ₹50,000.' });
+        return null;
+      }
+      nextCtx.maxBudget = budget;
+    }
+
+    if (rawCtx.evRequired !== undefined) nextCtx.evRequired = Boolean(rawCtx.evRequired);
+    if (rawCtx.coveredRequired !== undefined) nextCtx.coveredRequired = Boolean(rawCtx.coveredRequired);
+    if (typeof rawCtx.date === 'string' && rawCtx.date.trim()) nextCtx.date = rawCtx.date.trim().slice(0, 20);
+    if (typeof rawCtx.startTime === 'string' && rawCtx.startTime.trim()) nextCtx.startTime = rawCtx.startTime.trim().slice(0, 40);
+    if (typeof rawCtx.endTime === 'string' && rawCtx.endTime.trim()) nextCtx.endTime = rawCtx.endTime.trim().slice(0, 40);
+
+    context = nextCtx;
+  }
+
+  return {
+    role: user.role,
+    message,
+    history,
+    context,
+  };
+}
+
+app.post('/api/copilot/chat', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const payload = validateAndParseCopilotRequest(req, res);
+  if (!payload) return;
+
+  const clientAbort = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) clientAbort.abort();
+  });
+
+  try {
+    const result = await askParkingCopilot(payload, clientAbort.signal);
+    if (!res.writableEnded) {
+      res.json(result);
+    }
+  } catch (err) {
+    if (res.writableEnded) return;
+    if (err instanceof CopilotError) {
+      res.status(err.status).json({ error: err.message, code: err.code });
+      return;
+    }
+    console.error('Unexpected Copilot error:', err);
+    res.status(502).json({
+      error: 'Gemini AI Copilot encountered an unexpected error. Please try again.',
+      code: 'AI_UNEXPECTED_ERROR',
+    });
+  }
+});
+
+app.post('/api/copilot/chat/stream', requireAuth, async (req: AuthedRequest, res: Response) => {
+  const payload = validateAndParseCopilotRequest(req, res);
+  if (!payload) return;
+
+  const clientAbort = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) clientAbort.abort();
+  });
+
+  res.status(200);
+  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+  res.setHeader('Cache-Control', 'no-cache, no-transform');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+  res.flushHeaders();
+
+  const writeEvent = (event: string, data: unknown) => {
+    if (res.writableEnded || clientAbort.signal.aborted) return;
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  try {
+    const result = await streamParkingCopilot(
+      payload,
+      {
+        onChunk: (delta) => {
+          writeEvent('chunk', { delta });
+        },
+      },
+      clientAbort.signal,
+    );
+    writeEvent('done', result);
+    if (!res.writableEnded) res.end();
+  } catch (err) {
+    if (clientAbort.signal.aborted || res.writableEnded) return;
+    const payloadErr =
+      err instanceof CopilotError
+        ? { error: err.message, code: err.code, status: err.status }
+        : {
+            error: 'Gemini AI Copilot encountered an unexpected error. Please try again.',
+            code: 'AI_UNEXPECTED_ERROR',
+            status: 502,
+          };
+    writeEvent('error', payloadErr);
+    if (!res.writableEnded) res.end();
+  }
 });
 
 app.get('/api/locations/:id', optionalAuth, (req: AuthedRequest, res: Response) => {
@@ -2458,10 +2658,16 @@ app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
 });
 
 async function startServer() {
+  const httpServer = http.createServer(app);
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer } = await import('vite');
     const vite = await createServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        allowedHosts: true,
+        ws: { server: httpServer },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -2478,7 +2684,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`ParkEase server running at http://localhost:${PORT}`);
   });
 }

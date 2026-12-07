@@ -13,7 +13,6 @@ import {
   LogOut,
   Menu,
   X,
-  ParkingSquare,
   Bell,
   UserCircle,
   Grid2x2,
@@ -27,6 +26,8 @@ import { ExploreParkingView, CustomerBookingsView } from './components/CustomerV
 import { OwnerViews, type OwnerSection } from './components/OwnerViews';
 import { AdminViews } from './components/AdminViews';
 import { AdminLoginView } from './components/AdminLoginView';
+import { FloatingCopilot } from './components/FloatingCopilot';
+import { ParkEaseLogo } from './components/ParkEaseLogo';
 import type { AppNotification, Booking, ParkingLocation, User } from './types';
 
 type NavSection =
@@ -136,6 +137,8 @@ export default function App() {
   >('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [routeAccessError, setRouteAccessError] = useState('');
+  const [copilotOpen, setCopilotOpen] = useState(false);
+  const [copilotMinimized, setCopilotMinimized] = useState(false);
 
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalMode, setAuthModalMode] = useState<'login' | 'register' | 'admin'>('login');
@@ -209,6 +212,17 @@ export default function App() {
   useEffect(() => {
     const syncFromLocation = () => {
       const currentPath = window.location.pathname;
+      const normalizedPath = currentPath.replace(/\/+$/, '') || '/';
+      if (normalizedPath === '/copilot') {
+        const safe = defaultSectionForUser(user);
+        const safePath = safe === 'explore' ? '/' : ROUTE_PATHS[safe];
+        window.history.replaceState({ section: safe }, '', safePath);
+        setActiveSection(safe);
+        setCopilotOpen(true);
+        setCopilotMinimized(false);
+        return;
+      }
+
       const parsed = pathToSection(currentPath);
 
       if (isAdminPath(currentPath)) {
@@ -407,6 +421,8 @@ export default function App() {
     setBookingTargetLoc(null);
     setResumingBooking(null);
     setMobileMenuOpen(false);
+    setCopilotOpen(false);
+    setCopilotMinimized(false);
     setActiveSection('explore');
     window.history.replaceState({}, '', '/');
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -488,9 +504,33 @@ export default function App() {
         : 'text-[#FFFFFF]/90 hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/12'
     }`;
 
+  const bottomNavItems: Array<{ id: NavSection; label: string; icon: typeof MapPin }> = !user
+    ? []
+    : user.role === 'customer'
+      ? [
+          { id: 'explore', label: 'Explore', icon: MapPin },
+          { id: 'customer-dashboard', label: 'Dashboard', icon: LayoutDashboard },
+          { id: 'customer-bookings', label: 'Bookings', icon: CalendarClock },
+        ]
+      : user.role === 'owner'
+        ? [
+            { id: 'owner-dashboard', label: 'Dashboard', icon: LayoutDashboard },
+            { id: 'owner-locations', label: 'Facilities', icon: Building2 },
+            { id: 'owner-slots', label: 'Slots', icon: Grid2x2 },
+            { id: 'owner-bookings', label: 'Bookings', icon: ClipboardList },
+          ]
+        : [
+            { id: 'admin-overview', label: 'Overview', icon: ShieldCheck },
+            { id: 'admin-users', label: 'Users', icon: Users },
+            { id: 'admin-locations', label: 'Approvals', icon: Building2 },
+            { id: 'admin-bookings', label: 'Bookings', icon: ClipboardList },
+          ];
+
+  const showMobileBottomNav = Boolean(user) && bottomNavItems.length > 0;
+
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen flex flex-col bg-[#FFFFFF] text-[#093C2D]">
+      <div className={`min-h-screen flex flex-col bg-[#FFFFFF] text-[#093C2D] ${showMobileBottomNav ? 'pb-24 lg:pb-12' : 'pb-12'}`}>
         {/* Emerald Navigation Bar */}
         <header className="sticky top-0 z-30 bg-[#0F5C45] text-[#FFFFFF] border-b border-[#FFFFFF]/15 shadow-sm">
           <div className="max-w-[1360px] mx-auto h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4">
@@ -507,14 +547,11 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => navigate(defaultSectionForUser(user))}
-                className="btn-micro group flex items-center gap-2.5 cursor-pointer"
+                aria-label="ParkEase Home"
+                className="btn-micro group flex items-center cursor-pointer"
               >
-                <div className="w-8 h-8 rounded-lg bg-[#F28C28] text-[#093C2D] flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105">
-                  <ParkingSquare className="w-4 h-4" />
-                </div>
-                <span className="font-display text-xl font-bold tracking-tight text-[#FFFFFF] whitespace-nowrap">
-                  ParkEase
-                </span>
+                <ParkEaseLogo variant="icon" theme="on-emerald" size="sm" className="sm:hidden" />
+                <ParkEaseLogo variant="horizontal" theme="on-emerald" size="md" className="hidden sm:inline-flex" />
               </button>
             </div>
 
@@ -743,7 +780,7 @@ export default function App() {
               >
                 <div className="space-y-5">
                   <div className="flex items-center justify-between pb-3 border-b border-[#FFFFFF]/15">
-                    <span className="font-display text-base font-bold text-[#FFFFFF]">ParkEase Nagpur</span>
+                    <ParkEaseLogo variant="horizontal" theme="on-emerald" size="sm" showTagline />
                     <button
                       type="button"
                       aria-label="Close navigation"
@@ -1020,6 +1057,73 @@ export default function App() {
 
           {isAdminSection && user?.role === 'admin' && <AdminViews activeSection={activeSection} />}
         </main>
+
+        {/* Mobile Bottom Navigation Bar (without Copilot) */}
+        {showMobileBottomNav && (
+          <nav
+            aria-label="Bottom navigation"
+            className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-[#093C2D]/95 backdrop-blur-md border-t border-[#FFFFFF]/15 text-[#FFFFFF] shadow-lg pb-[env(safe-area-inset-bottom)]"
+          >
+            <div className="max-w-[1360px] mx-auto h-16 px-3 sm:px-6 flex items-center justify-around gap-2">
+              {bottomNavItems.map((item) => {
+                const isActive = activeSection === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigate(item.id)}
+                    className={`btn-micro flex flex-col items-center justify-center gap-1 px-3 py-1.5 rounded-xl text-[11px] font-semibold transition-colors cursor-pointer ${
+                      isActive
+                        ? 'bg-[#F28C28] text-[#093C2D]'
+                        : 'text-[#FFFFFF]/85 hover:text-[#FFFFFF] hover:bg-[#FFFFFF]/10'
+                    }`}
+                  >
+                    <item.icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[#093C2D]' : 'text-[#F28C28]'}`} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
+        )}
+
+        {/* Floating AI Copilot Launcher & Responsive Drawer */}
+        <FloatingCopilot
+          user={user}
+          isOpen={copilotOpen}
+          isMinimized={copilotMinimized}
+          hasBottomNav={showMobileBottomNav}
+          startTime={startTime}
+          endTime={endTime}
+          vehicleTypeFilter={vehicleTypeFilter}
+          maxBudget={maxBudget}
+          evRequired={evRequired}
+          coveredRequired={coveredRequired}
+          savedIds={savedIds}
+          onOpen={() => {
+            setCopilotOpen(true);
+            setCopilotMinimized(false);
+          }}
+          onMinimize={() => {
+            setCopilotOpen(true);
+            setCopilotMinimized(true);
+          }}
+          onClose={() => {
+            setCopilotOpen(false);
+            setCopilotMinimized(false);
+          }}
+          onToggleSave={handleToggleSave}
+          onOpenBooking={(loc) => {
+            setResumingBooking(null);
+            setBookingTargetLoc(loc);
+          }}
+          onRequireAuth={(mode = 'login') => {
+            setAuthInitialRole('customer');
+            setAuthModalMode(mode);
+            setAuthModalOpen(true);
+          }}
+          onExplore={() => navigate('explore')}
+        />
 
         <AnimatePresence>
           {authModalOpen && (

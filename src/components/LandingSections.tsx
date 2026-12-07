@@ -11,10 +11,10 @@ import {
   Smartphone,
   Quote,
   ArrowRight,
-  ParkingSquare,
 } from 'lucide-react';
 import evShowcaseImg from '../assets/images/showcase_ev_parking_1796477358808.jpg';
 import coveredDeckImg from '../assets/images/showcase_covered_deck_1796477357635.jpg';
+import { ParkEaseLogo } from './ParkEaseLogo';
 import type { ParkingLocation } from '../types';
 
 const POPULAR_HUBS = [
@@ -466,12 +466,7 @@ export function LandingSections({
       >
         <div className="grid grid-cols-1 md:grid-cols-12 gap-8 pb-8">
           <div className="md:col-span-5 space-y-3">
-            <div className="flex items-center gap-2.5">
-              <div className="w-8 h-8 rounded-lg bg-[#F28C28] text-[#093C2D] flex items-center justify-center">
-                <ParkingSquare className="w-4 h-4" />
-              </div>
-              <span className="font-display text-xl font-bold text-[#FFFFFF] tracking-tight">ParkEase</span>
-            </div>
+            <ParkEaseLogo variant="horizontal" theme="on-emerald" size="md" showTagline />
             <p className="text-xs text-[#FFFFFF]/80 max-w-sm leading-relaxed">
               Nagpur&apos;s smart parking discovery, bay reservation, and facility management platform across Maharashtra&apos;s Orange City.
             </p>

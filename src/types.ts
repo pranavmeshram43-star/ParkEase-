@@ -180,3 +180,23 @@ export interface AdminOverviewData {
   locationRevenue: Array<{ name: string; amount: number }>;
   recentActivity: ActivityLog[];
 }
+
+export interface CopilotChatResponse {
+  reply: string;
+  matchedFacilities: ParkingLocation[];
+  followUpSuggestions: string[];
+  window: { startTime: string; endTime: string };
+  model: string;
+  groundedFacilityCount: number;
+}
+
+export interface CopilotMessage {
+  id: string;
+  role: 'user' | 'model';
+  text: string;
+  timestamp: string;
+  matchedFacilities?: ParkingLocation[];
+  followUpSuggestions?: string[];
+  error?: boolean;
+}
+

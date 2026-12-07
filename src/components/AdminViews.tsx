@@ -19,6 +19,7 @@ import {
 import { apiFetch, ApiError } from '../lib/api';
 import { RevenueChart } from './RevenueChart';
 import { StatusIndicator } from './StatusBadge';
+import { ParkEaseLogo } from './ParkEaseLogo';
 import type { ActivityLog, AdminOverviewData, Booking, ParkingLocation, ParkingSlot, User } from '../types';
 
 interface AdminViewsProps {
@@ -300,15 +301,18 @@ export function AdminViews({ activeSection }: AdminViewsProps) {
           className="space-y-6"
         >
           <div className="emerald-deep-surface rounded-2xl p-6 sm:p-7 flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-widest text-[#F28C28]">
-                <ShieldCheck className="w-4 h-4 text-[#F28C28]" />
-                <span>Platform Governance Matrix</span>
+            <div className="flex items-start gap-3.5">
+              <ParkEaseLogo variant="icon" theme="on-emerald" size="lg" className="hidden sm:inline-flex mt-0.5" />
+              <div>
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-mono font-bold uppercase tracking-widest text-[#F28C28]">
+                  <ShieldCheck className="w-4 h-4 text-[#F28C28]" />
+                  <span>Platform Governance Matrix</span>
+                </div>
+                <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#FFFFFF] mt-1">Admin Dashboard</h1>
+                <p className="text-xs text-[#FFFFFF]/80 mt-0.5">
+                  Nagpur platform oversight: customers, parking owners, facility approvals, active bookings, revenue, and audit logs
+                </p>
               </div>
-              <h1 className="font-display text-2xl sm:text-3xl font-semibold text-[#FFFFFF] mt-1">Admin Dashboard</h1>
-              <p className="text-xs text-[#FFFFFF]/80 mt-0.5">
-                Nagpur platform oversight: customers, parking owners, facility approvals, active bookings, revenue, and audit logs
-              </p>
             </div>
             <div className="px-4 py-2 rounded-xl bg-[#F28C28] text-[#093C2D] text-xs font-mono font-bold">
               Nagpur Exclusive Mode
